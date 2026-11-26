@@ -41,6 +41,13 @@ def build_live_system(root: Path) -> str:
     return out
 
 
+def build_report_system(root: Path) -> str:
+    """System prompt for the end-of-call report: the engineer profile fills the email voice."""
+    root = Path(root)
+    return _read(root / "prompts" / "post_call_report.md").replace(
+        "{engineer_profile}", _profile_text(root))
+
+
 def _line(s: Segment) -> str:
     return f"{'C' if s.speaker == 'client' else 'E'}: {s.text}"
 
@@ -93,5 +100,5 @@ def build_deep_prompt(state: CaseState, last20: Sequence[Segment], snippets: Seq
     return "\n".join(parts)
 
 
-__all__ = ["build_live_system", "build_turn_message", "build_seed_message", "build_deep_prompt",
+__all__ = ["build_live_system", "build_report_system", "build_turn_message", "build_seed_message", "build_deep_prompt",
            "LIVE_SCHEMA"]

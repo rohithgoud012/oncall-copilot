@@ -23,13 +23,19 @@ class PanelApi:
 
     def __init__(self, start_call: Callable[[str], None], end_call: Callable[[], None],
                  toggle_drawer: Callable[[], None], help_now: Callable[[], None],
-                 think_deeper: Callable[[], None], mark_asked: Callable[[str], None]):
+                 think_deeper: Callable[[], None], mark_asked: Callable[[str], None],
+                 copy: Callable[[str], bool], open_call_folder: Callable[[], None],
+                 generate_report: Callable[[], None], dismiss_post_call: Callable[[], None]):
         self._start_call = start_call
         self._end_call = end_call
         self._toggle_drawer = toggle_drawer
         self._help_now = help_now
         self._think_deeper = think_deeper
         self._mark_asked = mark_asked
+        self._copy = copy
+        self._open_call_folder = open_call_folder
+        self._generate_report = generate_report
+        self._dismiss_post_call = dismiss_post_call
 
     def start_call(self, ticket_context: str = "") -> None:
         self._start_call(ticket_context or "")
@@ -48,6 +54,18 @@ class PanelApi:
 
     def mark_asked(self, text: str) -> None:
         self._mark_asked(text or "")
+
+    def copy(self, kind: str) -> bool:
+        return bool(self._copy(kind))
+
+    def open_call_folder(self) -> None:
+        self._open_call_folder()
+
+    def generate_report(self) -> None:
+        self._generate_report()
+
+    def dismiss_post_call(self) -> None:
+        self._dismiss_post_call()
 
 
 class Bridge:

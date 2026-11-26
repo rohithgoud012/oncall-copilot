@@ -82,3 +82,12 @@ def test_deep_prompt_has_state_lines_and_snippets():
     sn = Snippet("a#1", "a", "s", "kb text", 1.0)
     p = build_deep_prompt(CaseState(facts=["f1"]), [seg("client", "broken")], [sn])
     assert "f1" in p and "C: broken" in p and "[KB a#1] kb text" in p
+
+
+def test_report_system_fills_profile_and_is_static(tmp_path):
+    from oncall_copilot.brain.prompts import build_report_system
+    root = make_root(tmp_path)
+    a = build_report_system(root)
+    assert a == build_report_system(root)
+    assert ENGINEER_NAME in a and "{engineer_profile}" not in a
+    assert "client_email" in a

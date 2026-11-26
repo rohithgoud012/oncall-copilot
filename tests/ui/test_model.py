@@ -17,7 +17,7 @@ def test_idle_view():
     assert v["cue"] is None
     assert set(v["drawer"]) == {"alt", "troubleshooting", "facts", "transcript"}
     assert set(v["next"]) == {"kind", "text", "kb"}
-    assert set(v["post"]) == {"summary", "next_steps", "email", "ticket_note"}
+    assert set(v["post"]) == {"summary", "next_steps", "email", "ticket_note", "report_pending"}
 
 
 def test_status_text_only_when_not_green():
@@ -175,3 +175,22 @@ def test_mark_asked_removes_alt_and_end_call_clears_guidance():
     assert v["say"] == "" and v["drawer"]["alt"] == [] and v["changed"] == []
     m.apply_guidance(upd(say="late"))  # late result after the call: ignored
     assert m.to_view()["say"] == ""
+
+
+def test_post_call_view_lifecycle():
+    from oncall_copilot.brain.schemas import Report
+    from tests.brain.test_report import REPORT
+    m = PanelModel()
+    m.start_call()
+    m.show_post_call()
+    v = m.to_view()
+    assert v["mode"] == "post_call" and v["post"]["summary"] == "Writing report..."
+    assert v["post"]["report_pending"] is False
+    m.set_report(Report.model_validate(REPORT))
+    p = m.to_view()["post"]
+    assert p["summary"].count("\n") == 1 and p["email"] and p["ticket_note"]
+    assert p["next_steps"] == [{"text": "Confirm login with two users", "owner": "client"}]
+    m.set_report_pending()
+    assert m.to_view()["post"]["report_pending"] is True
+    m.end_call()
+    assert m.to_view()["mode"] == "idle" and m.to_view()["post"]["email"] == ""

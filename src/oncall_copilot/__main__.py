@@ -67,7 +67,8 @@ def cmd_run(root: Path) -> int:
     os.chdir(data_dir)
     app = App(s, cli=_make_cli(s), vocab_hint=_vocab(root), root=root)
     api = PanelApi(app.start_call, app.end_call, app.model.toggle_drawer,
-                   app.help_now, app.think_deeper, app.mark_asked)
+                   app.help_now, app.think_deeper, app.mark_asked, app.copy,
+                   app.open_call_folder, app.generate_report, app.dismiss_post_call)
     register_hotkey(app.help_now)
     bridge = Bridge(app.model, api, width=s.ui.width, always_on_top=s.ui.always_on_top)
     _log.info("opening panel")

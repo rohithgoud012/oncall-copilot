@@ -1,12 +1,15 @@
 """Wiring and lifecycle: startup health check, start/end call, live transcript."""
 from __future__ import annotations
 
+import dataclasses
 import logging
+import os
 import threading
 import time
 import wave
+from datetime import datetime
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterator, Literal
 
 import numpy as np
 
@@ -19,12 +22,14 @@ from oncall_copilot.brain.gates import TurnGate
 from oncall_copilot.brain.health import (HealthMonitor, HealthStatus, Level, check_auth_only,
                                          check_startup)
 from oncall_copilot.brain.live import GuidanceStatus, GuidanceUpdate, LiveGuide
-from oncall_copilot.brain.prompts import build_live_system
+from oncall_copilot.brain.prompts import build_live_system, build_report_system
+from oncall_copilot.brain.report import ReportGenerator, generate_and_save
 from oncall_copilot.brain.schemas import DeepReply
 from oncall_copilot.brain.usage import UsageLog
 from oncall_copilot.config import Settings
 from oncall_copilot.kb.base import KnowledgeSource, Snippet
 from oncall_copilot.kb.local_bm25 import LocalBM25Source
+from oncall_copilot.ui import clipboard
 from oncall_copilot.session.models import CallSession, Segment, Speaker
 from oncall_copilot.session.store import CallStore
 from oncall_copilot.stt import make_transcriber
@@ -37,6 +42,14 @@ LOADING_SPEECH = "Loading speech model..."
 AUDIO_UNAVAILABLE = "Audio unavailable"
 HOTKEY = "ctrl+shift+space"
 TICK_S = 0.25
+QUIET_CUE = "Call quiet \u2014 end it?"
+
+
+def _open_path(path: Path) -> None:
+    startfile = getattr(os, "startfile", None)  # Windows only
+    if startfile is None:
+        raise OSError("opening files is only supported on Windows")
+    startfile(str(path))
 
 
 def register_hotkey(callback: Callable[[], None], add_hotkey: Callable | None = None) -> bool:
@@ -139,6 +152,16 @@ class App:
         self._tick_stop = threading.Event()
         self._tick_thread: threading.Thread | None = None
         self._client_speaking = False
+        # post-call view and end-call suggestion
+        self._clipboard: Callable[[str], None] = clipboard.copy_text
+        self._opener: Callable[[Path], None] = _open_path
+        self._post_cs: CallSession | None = None        # the call the post-call view belongs to
+        self._post_snapshot: CallSession | None = None  # its state as of End call
+        self._reporting: set[str] = set()
+        self._report_gen: ReportGenerator | None = None
+        self._last_speech = time.monotonic()
+        self._quiet_shown = False
+        self._quiet_stop = threading.Event()
 
     # -- startup -------------------------------------------------------------
     def _get_cli(self) -> ClaudeCli:
@@ -204,6 +227,7 @@ class App:
         with self._call_lock:
             if self._cs is not None:
                 return
+            self._post_cs = self._post_snapshot = None  # leaving the post-call view
             if self._monitor is not None:
                 self._monitor.stop()
             cs = self.store.new_call(ticket_context)
@@ -235,6 +259,7 @@ class App:
                 self._start_guidance(cs, ticket_context)  # before capture: no opening words lost
                 pipeline.start()
                 self._pipeline = pipeline
+                self._start_quiet_watch(cs)
             except Exception:
                 _log.exception("could not start audio capture")
                 self._stop_guidance()
@@ -277,6 +302,7 @@ class App:
             guide.on_segment(seg)
 
     def _on_speaking(self, speaker: Speaker, flag: bool) -> None:
+        self._last_speech = time.monotonic()
         if speaker == "engineer":
             self.model.set_engineer_speaking(flag)
         else:
@@ -293,14 +319,127 @@ class App:
             if cs is None:
                 return
             self._cs = self._pipeline = None
-            self._stop_guidance()
+            self._quiet_stop.set()
+            self._stop_guidance()  # first: late live/deep results are now dropped
             if pipeline is not None:
-                pipeline.stop()
+                pipeline.stop()    # joins its workers: the transcript is final after this
             with self._state_lock:
                 self.store.save_state(cs)
-            self.model.end_call()
+                # The report is written from this snapshot, not from state a late reply may touch.
+                snap = dataclasses.replace(cs, segments=list(cs.segments),
+                                           state=cs.state.model_copy(deep=True),
+                                           ended_at=datetime.now())
+            self._post_cs, self._post_snapshot = cs, snap
+            self.model.show_post_call()
             if self._monitor is not None:
                 self._monitor.start_idle()
+            self._start_report(snap)
+
+    # -- post-call view ------------------------------------------------------------
+    def _get_report_gen(self) -> ReportGenerator:
+        if self._report_gen is None:
+            self._report_gen = ReportGenerator(self._get_cli(), self.settings,
+                                               build_report_system(self._root))
+        return self._report_gen
+
+    def _start_report(self, snap: CallSession) -> None:
+        """Called under the call lock; the Claude call runs on its own thread."""
+        self._reporting.add(snap.call_id)
+        try:
+            self.store.mark_report_pending(snap.call_id)  # survives an app exit mid-report
+        except Exception:
+            _log.exception("could not queue report")
+        threading.Thread(target=self._report_worker, args=(snap,), name="report",
+                         daemon=True).start()
+
+    def _report_worker(self, snap: CallSession) -> None:
+        report = None
+        try:
+            if self._guidance_available():  # same condition: a root and a usable Claude CLI
+                report = generate_and_save(self._get_report_gen(), snap, self.store)
+        except Exception:
+            _log.exception("report generation failed")
+        with self._call_lock:
+            self._reporting.discard(snap.call_id)
+            if self._post_cs is None or self._post_cs.call_id != snap.call_id:
+                return  # the post-call view moved on: late result dropped
+            if report is not None:
+                self.model.set_report(report)
+            else:
+                self.model.set_report_pending(True)
+
+    def generate_report(self) -> None:
+        """The Generate report button: retry for the call shown in the post-call view."""
+        with self._call_lock:
+            snap = self._post_snapshot
+            if snap is None or snap.call_id in self._reporting:
+                return
+            self._reporting.add(snap.call_id)
+            self.model.set_report_pending(False)  # back to "Writing report..."
+        threading.Thread(target=self._report_worker, args=(snap,), name="report",
+                         daemon=True).start()
+
+    def dismiss_post_call(self) -> None:
+        """The Done button: back to idle."""
+        with self._call_lock:
+            if self._cs is not None or self.model.mode != "post_call":
+                return
+            self._post_cs = self._post_snapshot = None
+            self.model.end_call()
+
+    def copy(self, kind: Literal["email", "ticket_note"]) -> bool:
+        if kind not in ("email", "ticket_note"):
+            return False
+        text = self.model.to_view()["post"][kind]
+        if not text:
+            return False
+        try:
+            self._clipboard(text)
+            return True
+        except Exception:
+            _log.exception("clipboard copy failed")
+            return False
+
+    def open_call_folder(self) -> None:
+        cs = self._post_cs
+        if cs is None:
+            return
+        try:
+            self._opener(self.store.call_dir(cs.call_id))
+        except Exception:
+            _log.exception("could not open call folder")
+
+    # -- end-call suggestion ---------------------------------------------------------
+    def _start_quiet_watch(self, cs: CallSession) -> None:
+        stop = self._quiet_stop = threading.Event()
+        self._last_speech = time.monotonic()
+        self._quiet_shown = False
+
+        def loop() -> None:
+            while not stop.wait(TICK_S):
+                if self._cs is not cs:
+                    return
+                try:
+                    self._quiet_check(time.monotonic())
+                except Exception:
+                    _log.exception("quiet check failed")
+
+        threading.Thread(target=loop, name="quiet-watch", daemon=True).start()
+
+    def _quiet_check(self, now: float) -> None:
+        """Suggest ending after a long silence on both channels; never ends the call."""
+        if self._cs is None or self.model.mode != "live":
+            return
+        if self._client_speaking or self.model.engineer_speaking:
+            self._last_speech = now
+        quiet = now - self._last_speech >= self.settings.timers.end_call_suggest_s
+        if quiet and not self._quiet_shown:
+            self._quiet_shown = True
+            self.model.set_cue(QUIET_CUE)
+        elif not quiet and self._quiet_shown:
+            self._quiet_shown = False
+            if self.model.to_view()["cue"] == QUIET_CUE:
+                self.model.set_cue(None)
 
     # -- live guidance -----------------------------------------------------------
     def _guidance_available(self) -> bool:

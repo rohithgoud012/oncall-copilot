@@ -35,12 +35,13 @@ def test_push_survives_closed_window():
     m.set_cue("x")  # must not raise
 
 
-def test_api_exposes_only_six_calls():
+def test_api_exposes_only_the_panel_calls():
     n = lambda *a: None  # noqa: E731
-    api = PanelApi(n, n, n, n, n, n)
+    api = PanelApi(n, n, n, n, n, n, n, n, n, n)
     public = {n for n in dir(api) if not n.startswith("_")}
     assert public == {"start_call", "end_call", "toggle_drawer", "help_now", "think_deeper",
-                      "mark_asked"}
+                      "mark_asked", "copy", "open_call_folder", "generate_report",
+                      "dismiss_post_call"}
 
 
 def test_concurrent_pushes_end_on_final_state():

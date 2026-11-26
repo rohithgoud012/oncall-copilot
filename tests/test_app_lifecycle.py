@@ -59,7 +59,7 @@ def test_no_wavs_by_default(tmp_path):
     d = call_dir(app)
     assert list(d.glob("*.wav")) == []
     view = app.model.to_view()
-    assert view["mode"] == "idle"
+    assert view["mode"] == "post_call"
 
 
 def test_live_transcript_reaches_drawer(tmp_path):
@@ -83,7 +83,7 @@ def test_transcriber_failure_keeps_app_usable(tmp_path):
     v = app.model.to_view()
     assert v["mode"] == "live" and v["cue"] == "Speech model unavailable"
     app.end_call()
-    assert app.model.to_view()["mode"] == "idle"
+    assert app.model.to_view()["mode"] == "post_call"
 
 
 def test_start_disabled_until_health_returns_and_red_is_transcript_only(tmp_path):
@@ -109,7 +109,7 @@ def test_sources_factory_failure_leaves_endable_call(tmp_path):
     v = app.model.to_view()
     assert v["mode"] == "live" and v["cue"] == "Audio unavailable"
     app.end_call()
-    assert app.model.to_view()["mode"] == "idle"
+    assert app.model.to_view()["mode"] == "post_call"
 
 
 def test_second_wav_failure_closes_first_source(tmp_path, monkeypatch):
@@ -161,10 +161,10 @@ def test_end_call_during_model_load_does_not_hang(tmp_path):
         threading.Event().wait(0.05)
     assert app.model.to_view()["cue"] == "Loading speech model..."
     app.end_call()  # must not block on the load
-    assert app.model.to_view()["mode"] == "idle"
+    assert app.model.to_view()["mode"] == "post_call"
     gate.set()
     t.join(5)
-    assert app.model.to_view()["mode"] == "idle"
+    assert app.model.to_view()["mode"] == "post_call"
 
 
 def test_fix_cue_cleared_when_health_turns_green(tmp_path):
@@ -186,3 +186,262 @@ def test_vad_settings_reach_segmenter(tmp_path, monkeypatch):
     app.settings.vad.max_utterance_ms = 4321
     run_call(app)
     assert (321, 4321) in seen
+
+
+# ---- Task 17: post-call view and call lifecycle ------------------------------------------
+import json  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+
+from oncall_copilot.brain.claude_cli import CallResult  # noqa: E402
+from tests.brain.test_report import REPORT  # noqa: E402
+from tests.test_app_guidance import GREEN, Env, FakeSession, make_app as make_guided, wait_for  # noqa: E402
+
+RED = HealthStatus(Level.RED, "Claude CLI not found", "Install")
+
+
+class ReportEnv(Env):
+    """Env whose one_shot serves deep analysis and the end-of-call report separately."""
+
+    def __init__(self):
+        super().__init__()
+        self.report_ok = True
+        self.report_gate = threading.Event()
+        self.report_gate.set()
+        self.report_prompts = []
+        self.live_gate = threading.Event()
+        self.live_gate.set()
+        self.live_started = threading.Event()
+
+    def one_shot(self, prompt, **kw):
+        if kw.get("purpose") != "report":
+            return super().one_shot(prompt, **kw)
+        self.report_prompts.append(prompt)
+        self.report_gate.wait(5)
+        if not self.report_ok:
+            return CallResult(False, None, "network", "boom")
+        return CallResult(True, json.dumps(REPORT), None, None)
+
+    def factory(self):
+        env = self
+
+        class Slow(FakeSession):
+            def send(self, text):
+                if "Call is starting" not in text:
+                    env.live_started.set()
+                    env.live_gate.wait(5)
+                return super().send(text)
+
+        s = Slow(self)
+        self.sessions.append(s)
+        return s
+
+
+def started(app):
+    app.startup().join(5)
+    app.start_call("t")
+
+
+def post(app):
+    return app.model.to_view()["post"]
+
+
+def test_end_call_flow(tmp_path, monkeypatch):
+    env = ReportEnv()
+    app = make_guided(tmp_path, env)
+    started(app)
+    assert wait_for(lambda: app.model.to_view()["say"])
+    app.wait_until_done(10)
+    guide, deep = app._guide, app._deep
+    calls = []
+    real_end, real_cancel = guide.end, deep.cancel
+    monkeypatch.setattr(guide, "end", lambda: (calls.append("guide.end"), real_end()))
+    monkeypatch.setattr(deep, "cancel", lambda: (calls.append("deep.cancel"), real_cancel()))
+    pipeline = app._pipeline
+    real_stop = pipeline.stop
+    monkeypatch.setattr(pipeline, "stop", lambda: (calls.append("pipeline.stop"), real_stop()))
+    app.end_call()
+    assert calls[:3] == ["guide.end", "deep.cancel", "pipeline.stop"]
+    assert app.model.to_view()["mode"] == "post_call"
+    assert wait_for(lambda: post(app)["email"])
+    p = post(app)
+    assert p["summary"] == "Client reports login failures since Monday.\nCache cleared, login works."
+    assert p["next_steps"] == [{"text": "Confirm login with two users", "owner": "client"}]
+    assert p["email"] == REPORT["client_email"] and p["ticket_note"] == REPORT["ticket_note"]
+    assert p["report_pending"] is False
+    d = next((app.settings.paths.data_dir / "calls").iterdir())
+    assert (d / "report.md").exists() and (d / "report.json").exists()
+
+
+def test_post_call_shows_placeholder_while_writing(tmp_path):
+    env = ReportEnv()
+    env.report_gate.clear()
+    app = make_guided(tmp_path, env)
+    started(app)
+    app.end_call()
+    p = post(app)
+    assert p["summary"] == "Writing report..." and p["report_pending"] is False
+    assert p["email"] == "" and p["next_steps"] == []
+    env.report_gate.set()
+    assert wait_for(lambda: post(app)["email"])
+
+
+def test_late_live_result_after_end_dropped(tmp_path):
+    env = ReportEnv()
+    env.live_gate.clear()
+    app = make_guided(tmp_path, env)
+    started(app)
+    assert env.live_started.wait(8)  # a live turn is in flight
+    app.end_call()
+    assert wait_for(lambda: post(app)["email"])
+    before = app.model.to_view()
+    env.live_gate.set()
+    time.sleep(0.5)
+    after = app.model.to_view()
+    assert after == before
+    assert after["say"] == "" and after["drawer"]["alt"] == []
+    # the report was written from the state at End call, not from the late reply
+    assert all("Which version?" not in p for p in env.report_prompts)
+
+
+def test_late_deep_result_after_end_dropped(tmp_path):
+    env = ReportEnv()
+    env.deep_gate.clear()
+    app = make_guided(tmp_path, env)
+    started(app)
+    assert wait_for(lambda: env.deep_calls == 1)
+    cs = app._cs
+    app.end_call()
+    assert wait_for(lambda: post(app)["email"])
+    before = app.model.to_view()
+    env.deep_gate.set()
+    time.sleep(0.5)
+    assert app.model.to_view() == before
+    assert cs.state.hypotheses == []
+    assert all("Stale cache" not in p for p in env.report_prompts)
+
+
+def test_report_failure_shows_generate_button_and_retry(tmp_path):
+    env = ReportEnv()
+    env.report_ok = False
+    app = make_guided(tmp_path, env)
+    started(app)
+    app.end_call()
+    assert wait_for(lambda: post(app)["report_pending"])
+    assert app.store.pending_reports() != []
+    env.report_ok = True
+    app.generate_report()
+    assert wait_for(lambda: post(app)["email"])
+    assert post(app)["report_pending"] is False
+    assert app.store.pending_reports() == []
+
+
+def test_late_report_never_reaches_a_newer_call(tmp_path):
+    env = ReportEnv()
+    env.report_gate.clear()
+    app = make_guided(tmp_path, env)
+    started(app)
+    app.end_call()
+    app.start_call("second")  # start from post_call must work
+    assert app.model.to_view()["mode"] == "live"
+    env.report_gate.set()
+    time.sleep(0.5)
+    v = app.model.to_view()
+    assert v["mode"] == "live" and v["post"]["email"] == ""
+    app.end_call()
+
+
+def test_done_returns_to_idle_and_drops_late_report(tmp_path):
+    env = ReportEnv()
+    env.report_gate.clear()
+    app = make_guided(tmp_path, env)
+    started(app)
+    app.end_call()
+    app.dismiss_post_call()
+    assert app.model.to_view()["mode"] == "idle"
+    env.report_gate.set()
+    time.sleep(0.5)
+    v = app.model.to_view()
+    assert v["mode"] == "idle" and v["post"]["email"] == ""
+
+
+def test_copy_and_open_folder(tmp_path):
+    env = ReportEnv()
+    app = make_guided(tmp_path, env)
+    copied, opened = [], []
+    app._clipboard = lambda text: copied.append(text)
+    app._opener = lambda path: opened.append(path)
+    started(app)
+    app.end_call()
+    assert wait_for(lambda: post(app)["email"])
+    assert app.copy("email") is True
+    assert app.copy("ticket_note") is True
+    assert copied == [REPORT["client_email"], REPORT["ticket_note"]]
+    app.open_call_folder()
+    assert opened == [app.store.call_dir(app._post_cs.call_id)]
+
+
+def test_clipboard_failure_does_not_crash(tmp_path):
+    env = ReportEnv()
+    app = make_guided(tmp_path, env)
+
+    def boom(_t):
+        raise OSError("clipboard busy")
+
+    app._clipboard = boom
+    started(app)
+    app.end_call()
+    assert wait_for(lambda: post(app)["email"])
+    assert app.copy("email") is False
+
+
+def test_silence_suggests_end_without_ending(tmp_path):
+    env = ReportEnv()
+    app = make_guided(tmp_path, env, health=RED)
+    app.settings.timers.end_call_suggest_s = 0.6
+    started(app)
+    app.wait_until_done(10)
+    assert wait_for(lambda: app.model.to_view()["cue"] == "Call quiet — end it?")
+    assert app.model.to_view()["mode"] == "live" and app._cs is not None  # never auto-ends
+    app._on_speaking("client", True)  # speech resumes
+    assert wait_for(lambda: app.model.to_view()["cue"] is None)
+    app.end_call()
+
+
+def test_start_blocked_until_startup_health_done(tmp_path):
+    gate = threading.Event()
+    app = make_app(tmp_path, False,
+                   health=lambda: (gate.wait(5), HealthStatus(Level.GREEN, "ok"))[1])
+    t = app.startup()
+    assert app.model.to_view()["status"]["level"] == "checking"  # Start is disabled at this level
+    gate.set()
+    t.join(5)
+    assert app.model.to_view()["status"]["level"] == "green"
+
+
+def test_red_health_runs_transcript_only(tmp_path):
+    env = ReportEnv()
+    app = make_guided(tmp_path, env, health=RED)
+    started(app)
+    app.wait_until_done(10)
+    assert env.sessions == [] and app._guide is None  # LiveGuide.begin never ran
+    v = app.model.to_view()
+    assert v["transcript_only"] is True
+    assert [t["speaker"] for t in v["drawer"]["transcript"]] == ["client"]  # pipeline ran
+    app.end_call()
+
+
+def test_idle_monitor_started_after_startup_and_restarts_after_call(tmp_path):
+    env = ReportEnv()
+    app = make_guided(tmp_path, env)
+    app._health_fn = None  # real wiring: the app builds a HealthMonitor
+    app._check_health = lambda: GREEN
+    app.startup().join(5)
+    mon = app._monitor
+    assert mon is not None and mon._thread is not None and mon._thread.is_alive()
+    app.start_call("")
+    assert mon._thread is None  # stopped for the call
+    mon.report(CallResult(True, "x", None, None))  # safe while the idle loop is stopped
+    app.end_call()
+    assert mon._thread is not None and mon._thread.is_alive()
+    mon.stop()

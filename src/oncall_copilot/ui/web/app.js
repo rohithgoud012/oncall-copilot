@@ -54,6 +54,22 @@ function renderTranscript(lines) {
   if (stick) drawer.scrollTop = drawer.scrollHeight;
 }
 
+function renderPost(p) {
+  $("summary").textContent = p.report_pending ? "Report not ready: Claude was unavailable." : p.summary;
+  $("steps-block").hidden = p.next_steps.length === 0;
+  fillList("post-steps", null, p.next_steps.map((s) => s.text + " (" + s.owner.replace("_", " ") + ")"));
+  $("generate").hidden = !p.report_pending;
+  $("copy-email").disabled = !p.email;
+  $("copy-note").disabled = !p.ticket_note;
+}
+
+async function copyThen(btn, kind) {
+  const label = btn.textContent;
+  const ok = await api().copy(kind);
+  btn.textContent = ok ? "Copied" : "Copy failed";
+  setTimeout(() => { btn.textContent = label; }, 1500);
+}
+
 window.render = function (v) {
   lastView = v;
   const live = v.mode === "live";
@@ -62,13 +78,16 @@ window.render = function (v) {
   $("status-text").textContent = live ? (v.transcript_only ? "Transcript only" : v.status.text) : (v.status.text || idleLabel);
   $("status-text").hidden = live && !v.status.text && !v.transcript_only;
 
-  $("idle").hidden = live;
+  const post = v.mode === "post_call";
+  $("idle").hidden = v.mode !== "idle";
+  $("post").hidden = !post;
   $("live").hidden = !live;
   $("foot").hidden = !live;
   $("end").hidden = !live;
   $("timer").hidden = !live;
   $("start").disabled = v.status.level === "checking";
   $("start").textContent = v.status.level === "red" ? "Start call (transcript only)" : "Start call";
+  if (post) renderPost(v.post);
   if (!live) {
     timerBase = null;
     if (v.cue) { $("status-text").textContent = v.status.text + " - " + v.cue; }
@@ -116,3 +135,8 @@ $("end").addEventListener("click", () => api().end_call());
 $("help").addEventListener("click", () => api().help_now());
 $("deeper").addEventListener("click", () => api().think_deeper());
 $("more").addEventListener("click", () => api().toggle_drawer());
+$("copy-email").addEventListener("click", (e) => copyThen(e.currentTarget, "email"));
+$("copy-note").addEventListener("click", (e) => copyThen(e.currentTarget, "ticket_note"));
+$("open-report").addEventListener("click", () => api().open_call_folder());
+$("generate").addEventListener("click", () => api().generate_report());
+$("done").addEventListener("click", () => api().dismiss_post_call());

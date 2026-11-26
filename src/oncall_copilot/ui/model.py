@@ -1,16 +1,29 @@
 """Panel view model: all UI state, rendered to one plain dict for the web view."""
 from __future__ import annotations
 
+import re
 import threading
 import time
 from typing import Callable, Literal
 
 from oncall_copilot.brain.health import HealthStatus, Level
 from oncall_copilot.brain.live import GuidanceStatus, GuidanceUpdate
-from oncall_copilot.brain.schemas import DeepReply
+from oncall_copilot.brain.schemas import DeepReply, Report
 from oncall_copilot.session.models import Segment
 
 Mode = Literal["idle", "live", "post_call"]
+WRITING_REPORT = "Writing report..."
+
+
+def _empty_post() -> dict:
+    return {"summary": "", "next_steps": [], "email": "", "ticket_note": "", "report_pending": False}
+
+
+def _three_lines(summary: str) -> str:
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", summary.strip()) if s]
+    if len(sentences) > 3:
+        sentences = sentences[:2] + [" ".join(sentences[2:])]
+    return "\n".join(sentences)
 
 
 class PanelModel:
@@ -26,6 +39,7 @@ class PanelModel:
         self._drawer_open = False
         self._transcript_only = False
         self._transcript: list[dict] = []
+        self._post = _empty_post()
         self._reset_guidance()
 
     def _reset_guidance(self) -> None:
@@ -63,12 +77,47 @@ class PanelModel:
             self._cue = None
             self._drawer_open = False
             self.engineer_speaking = False
+            self._post = _empty_post()
             self._reset_guidance()
+        self._changed()
+
+    def show_post_call(self) -> None:
+        """End of a live call: clear the live view and show the report placeholder."""
+        with self._lock:
+            self.mode = "post_call"
+            self._started = None
+            self._transcript_only = False
+            self._transcript = []
+            self._cue = None
+            self._drawer_open = False
+            self.engineer_speaking = False
+            self._post = {**_empty_post(), "summary": WRITING_REPORT}
+            self._reset_guidance()
+        self._changed()
+
+    def set_report(self, r: Report) -> None:
+        with self._lock:
+            if self.mode != "post_call":
+                return
+            self._post = {
+                "summary": _three_lines(r.summary),
+                "next_steps": [{"text": s.text, "owner": s.owner} for s in r.next_steps],
+                "email": r.client_email, "ticket_note": r.ticket_note, "report_pending": False}
+        self._changed()
+
+    def set_report_pending(self, pending: bool = True) -> None:
+        """True: Claude was unavailable (show Generate report). False: retry under way."""
+        with self._lock:
+            if self.mode != "post_call":
+                return
+            self._post = {**_empty_post(),
+                          "summary": "" if pending else WRITING_REPORT, "report_pending": pending}
         self._changed()
 
     def end_call(self) -> None:
         with self._lock:
             self.mode = "idle"
+            self._post = _empty_post()
             self._started = None
             self._transcript_only = False
             self._transcript = []
@@ -191,5 +240,5 @@ class PanelModel:
                     "transcript": list(self._transcript),
                 },
                 "transcript_only": self._transcript_only,
-                "post": {"summary": "", "next_steps": [], "email": "", "ticket_note": ""},
+                "post": {**self._post, "next_steps": [dict(s) for s in self._post["next_steps"]]},
             }
