@@ -15,6 +15,7 @@ dependencies = [
   "soxr",
   "openvino-genai",
   "faster-whisper",
+  "huggingface_hub",
   "pywebview",
   "rank-bm25",
   "pypdf",

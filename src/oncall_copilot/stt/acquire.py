@@ -12,11 +12,17 @@ from pathlib import Path
 
 _log = logging.getLogger(__name__)
 PRECISIONS = ("int8", "fp16")  # preference order; repos are OpenVINO/<model>-<precision>-ov
-_MARKER = "openvino_encoder_model.xml"
+REQUIRED_FILES = (
+    "openvino_encoder_model.xml", "openvino_encoder_model.bin",
+    "openvino_decoder_model.xml", "openvino_decoder_model.bin",
+    "openvino_tokenizer.xml", "openvino_tokenizer.bin",
+    "openvino_detokenizer.xml", "openvino_detokenizer.bin",
+    "config.json", "generation_config.json", "preprocessor_config.json",
+)
 
 
 def is_ready(dest: Path) -> bool:
-    return (Path(dest) / _MARKER).exists()
+    return all((Path(dest) / f).is_file() for f in REQUIRED_FILES)
 
 
 def acquire_whisper_model(model: str, dest: Path) -> Path:

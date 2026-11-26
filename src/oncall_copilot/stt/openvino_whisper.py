@@ -27,8 +27,27 @@ def _preload_system_vc_runtime() -> None:
             pass
 
 
+def opt_out_of_telemetry() -> None:
+    """Decline openvino_telemetry before OpenVINO is imported.
+
+    openvino_telemetry has no env switch; its documented opt-out (`opt_in_out
+    --opt_out`) writes "0" to %LOCALAPPDATA%/Intel Corporation/openvino_telemetry.
+    We write the same consent file directly (via its own OptInChecker) so no
+    opt-out event is sent over the network either.
+    """
+    try:
+        from openvino_telemetry.utils.opt_in_checker import ConsentCheckResult, OptInChecker
+
+        checker = OptInChecker()
+        if checker.check(enable_opt_in_dialog=False) != ConsentCheckResult.DECLINED:
+            checker.update_result(ConsentCheckResult.DECLINED)
+    except Exception:
+        pass
+
+
 class OpenVinoWhisperTranscriber:
     def __init__(self, model_dir: Path, device: str):
+        opt_out_of_telemetry()
         _preload_system_vc_runtime()
         import openvino_genai
 

@@ -38,6 +38,8 @@ class TranscriptPipeline:
         on_speaking: Callable[[Speaker, bool], None],
         on_notice: Callable[[str], None],
         retry_delay_s: float = 1.0,
+        max_hold_s: float = MAX_HOLD_S,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self._sources = sources
         self._detector_factory = detector_factory
@@ -47,6 +49,8 @@ class TranscriptPipeline:
         self._on_speaking = on_speaking
         self._on_notice = on_notice
         self._retry_delay = retry_delay_s
+        self._max_hold = max_hold_s
+        self._clock = clock
         self._stop = threading.Event()
         self._cv = threading.Condition()
         self._heap: list[tuple[float, int, Utterance, float]] = []
@@ -100,10 +104,12 @@ class TranscriptPipeline:
         seg = Segmenter(self._detector_factory())
         speaker: Speaker | None = None
         speaking = False
+        in_outage = False  # notify once per outage, again only after a recovery
         try:
             while not self._stop.is_set():
                 try:
                     for frame in src.frames():
+                        in_outage = False
                         speaker = frame.speaker
                         for utt in seg.push(frame):
                             self._enqueue(utt)
@@ -118,10 +124,18 @@ class TranscriptPipeline:
                     if self._stop.is_set():
                         break
                     _log.warning("audio source %d failed: %r", idx, e)
-                    try:
-                        self._on_notice(DEVICE_NOTICE)
-                    except Exception:
-                        _log.exception("on_notice failed")
+                    # never leave a stuck "speaking" flag or a half-built utterance
+                    for utt in seg.flush():
+                        self._enqueue(utt)
+                    if speaking and speaker is not None:
+                        speaking = False
+                        self._notify_speaking(speaker, False)
+                    if not in_outage:
+                        in_outage = True
+                        try:
+                            self._on_notice(DEVICE_NOTICE)
+                        except Exception:
+                            _log.exception("on_notice failed")
                     self._stop.wait(self._retry_delay)
             for utt in seg.flush():
                 self._enqueue(utt)
@@ -145,13 +159,13 @@ class TranscriptPipeline:
 
     def _enqueue(self, utt: Utterance) -> None:
         with self._cv:
-            heapq.heappush(self._heap, (utt.end, next(self._seq), utt, time.monotonic()))
+            heapq.heappush(self._heap, (utt.end, next(self._seq), utt, self._clock()))
             self._cv.notify_all()
 
     # -- transcription side ------------------------------------------------
     def _ready(self) -> bool:
         end, _, _, queued = self._heap[0]
-        if not self._active or time.monotonic() - queued >= MAX_HOLD_S:
+        if not self._active or self._clock() - queued >= self._max_hold:
             return True
         return all(self._mark.get(i, 0.0) >= end for i in self._active)
 
