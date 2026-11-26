@@ -71,10 +71,12 @@ class CallStore:
         d = self._call_dir(cs.call_id)
         (d / "report.md").write_text(md, encoding="utf-8")
         self._write_json(d / "report.json", data)
-        if cs.ended_at is None:
-            cs.ended_at = datetime.now()
         meta_path = d / "meta.json"
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if cs.ended_at is None and meta.get("ended_at"):
+            cs.ended_at = datetime.fromisoformat(meta["ended_at"])
+        if cs.ended_at is None:
+            cs.ended_at = datetime.now()
         meta["ended_at"] = cs.ended_at.isoformat()
         self._write_json(meta_path, meta)
         with self._connect() as con:
@@ -84,10 +86,16 @@ class CallStore:
             )
 
     def mark_report_pending(self, call_id: str) -> None:
+        meta_path = self._call_dir(call_id) / "meta.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if not meta.get("ended_at"):
+            meta["ended_at"] = datetime.now().isoformat()
+            self._write_json(meta_path, meta)
         with self._connect() as con:
             con.execute(
-                "UPDATE calls SET report_pending = 1, status = 'ended' WHERE call_id = ?",
-                (call_id,),
+                "UPDATE calls SET report_pending = 1, status = 'ended',"
+                " ended_at = COALESCE(ended_at, ?) WHERE call_id = ?",
+                (meta["ended_at"], call_id),
             )
 
     def pending_reports(self) -> list[str]:
