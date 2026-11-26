@@ -59,11 +59,13 @@ class LiveGuide:
         on_needs_deeper: Callable[[], None],
         on_result: Callable[[CallResult], None],
         auth_check: Callable[[], HealthStatus] | None = None,
+        state_lock: threading.RLock | None = None,
     ) -> None:
         self._factory, self._gate, self._kb, self.state, self._s = session_factory, gate, kb, state, s
         self._on_update, self._on_status = on_update, on_status
         self._on_needs_deeper, self._on_result = on_needs_deeper, on_result
         self._auth_check = auth_check
+        self._state_lock = state_lock if state_lock is not None else threading.RLock()
         self._sent = SentTracker()
         self._lock = threading.Lock()
         self._pending: list[Segment] = []   # not yet sent to Claude
@@ -197,7 +199,8 @@ class LiveGuide:
     def _seed(self) -> str:
         with self._lock:
             last = list(self._history[-6:])
-        return build_seed_message(self.state, last)
+        with self._state_lock:
+            return build_seed_message(self.state, last)
 
     def _begin(self, ticket: str, gen: int) -> bool:
         sess = self._new_session()
@@ -246,7 +249,8 @@ class LiveGuide:
         reply: LiveReply | None = parse_live_reply(text)
         if reply is None:
             return
-        self.state.merge_live(reply)
+        with self._state_lock:
+            self.state.merge_live(reply)
         if reply.needs_deeper:
             self._safe(self._on_needs_deeper)
         if reply.chg:
@@ -286,7 +290,8 @@ class LiveGuide:
     def _kb_snippets(self) -> list[Snippet]:
         with self._lock:
             parts = list(self._recent_client)
-        hyp = next((h.get("text", "") for h in self.state.hypotheses if h.get("text")), "")
+        with self._state_lock:
+            hyp = next((h.get("text", "") for h in self.state.hypotheses if h.get("text")), "")
         query = " ".join(parts + ([hyp] if hyp else [])).strip()
         if not query:
             return []

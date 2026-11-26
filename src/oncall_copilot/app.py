@@ -132,7 +132,7 @@ class App:
         self._live_session_factory = live_session_factory
         self._auth_check = auth_check
         self._live_system: str | None = None
-        self._state_lock = threading.Lock()  # CaseState is shared with LiveGuide's worker
+        self._state_lock = threading.RLock()  # CaseState is shared with LiveGuide's worker
         self._call_gen = 0                   # bumped on start and end: drops late results
         self._guide: LiveGuide | None = None
         self._deep: DeepAnalyzer | None = None
@@ -232,11 +232,12 @@ class App:
                     silence_ms=self.settings.vad.silence_ms,
                     max_utterance_ms=self.settings.vad.max_utterance_ms,
                 )
+                self._start_guidance(cs, ticket_context)  # before capture: no opening words lost
                 pipeline.start()
                 self._pipeline = pipeline
-                self._start_guidance(cs, ticket_context)
             except Exception:
                 _log.exception("could not start audio capture")
+                self._stop_guidance()
                 for src in sources:
                     try:
                         src.close()
@@ -295,7 +296,8 @@ class App:
             self._stop_guidance()
             if pipeline is not None:
                 pipeline.stop()
-            self.store.save_state(cs)
+            with self._state_lock:
+                self.store.save_state(cs)
             self.model.end_call()
             if self._monitor is not None:
                 self._monitor.start_idle()
@@ -342,7 +344,7 @@ class App:
                 on_status=lambda st: self._on_guidance_status(gen, st),
                 on_needs_deeper=lambda: self._request_deep(gen),
                 on_result=self._on_live_result,
-                auth_check=self._auth)
+                auth_check=self._auth, state_lock=self._state_lock)
             deep_system = (self._root / "prompts" / "deep_troubleshoot.md").read_text(
                 encoding="utf-8").strip()
             self._deep = DeepAnalyzer(self._get_cli(), self.settings, deep_system,
@@ -358,8 +360,13 @@ class App:
     def _begin_guidance(self, gen: int, guide: LiveGuide, ticket: str) -> None:
         try:
             ok = False
-            if self._auth().level is not Level.RED:
+            st = self._auth()
+            if st.level is not Level.RED:
                 ok = guide.begin(ticket)
+            elif gen == self._call_gen:
+                self.model.set_health(st)  # dot and fix text must show guidance is off
+                if st.fix:
+                    self.model.set_cue(st.fix)
             if gen != self._call_gen:
                 return
             if not ok and not guide.paused:
@@ -400,7 +407,8 @@ class App:
                 _log.exception("guidance tick failed")
 
     def _stop_guidance(self) -> None:
-        self._call_gen += 1  # late results from the ended call are dropped
+        with self._state_lock:
+            self._call_gen += 1  # late results from the ended call are dropped
         self._tick_stop.set()
         guide, self._guide = self._guide, None
         deep, self._deep = self._deep, None
@@ -413,8 +421,9 @@ class App:
             t.join(timeout=1.0)
 
     def _on_guidance(self, gen: int, u: GuidanceUpdate) -> None:
-        if gen == self._call_gen:
-            self.model.apply_guidance(u)
+        with self._state_lock:
+            if gen == self._call_gen:
+                self.model.apply_guidance(u)
 
     def _on_guidance_status(self, gen: int, st: GuidanceStatus) -> None:
         if gen == self._call_gen:
@@ -447,7 +456,7 @@ class App:
             if gen != self._call_gen:
                 return
             cs.state.merge_deep(reply)
-        self.model.apply_deep(reply)
+            self.model.apply_deep(reply)  # under the generation check
 
     # -- panel / hotkey actions --------------------------------------------------
     def help_now(self) -> None:

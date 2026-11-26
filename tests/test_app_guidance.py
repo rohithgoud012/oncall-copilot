@@ -164,3 +164,97 @@ def test_hotkey_registration_failure_is_survivable():
     seen = []
     assert register_hotkey(lambda: None, add_hotkey=lambda keys, cb: seen.append(keys)) is True
     assert seen == ["ctrl+shift+space"]
+
+
+def test_state_mutations_serialized_under_app_lock(tmp_path):
+    from oncall_copilot.brain.live import LiveGuide
+    from oncall_copilot.brain.gates import TurnGate
+    from oncall_copilot.brain.schemas import DeepReply, Hypothesis
+
+    class NoKb:
+        def search(self, q, k=3):
+            return []
+
+    env = Env()
+    app = make_app(tmp_path, env)
+    app.startup().join(5)
+    app.start_call("")
+    cs = app._cs
+    guide = LiveGuide(env.factory, TurnGate(), NoKb(), cs.state, app.settings,
+                      lambda u: None, lambda s: None, lambda: None, lambda r: None,
+                      state_lock=app._state_lock)
+    n = 300
+
+    def live():
+        for i in range(n):
+            reply = json.loads(REPLY)
+            reply["facts"] = [f"live fact {i}"]
+            reply["alt"] = [f"Question {i}?"]
+            guide._handle_reply(json.dumps(reply))
+
+    def deep():
+        for i in range(n):
+            app._on_deep_done(app._call_gen, DeepReply(hypotheses=[Hypothesis(text="h")],
+                                                       ruled_out=[f"thing {i}"]))
+
+    def asked():
+        for i in range(n):
+            app.mark_asked(f"Question {i}?")
+
+    ts = [threading.Thread(target=f) for f in (live, deep, asked)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    facts = cs.state.facts
+    assert len(facts) == len(set(f.lower() for f in facts))
+    assert {f"live fact {i}" for i in range(n)} <= set(facts)
+    assert {f"ruled out: thing {i}" for i in range(n)} <= set(facts)
+    assert len(cs.state.asked) == len({a.lower() for a in cs.state.asked})
+    app.end_call()
+
+
+def test_opening_segments_reach_guide_even_before_capture_starts(tmp_path):
+    env = Env()
+    app = make_app(tmp_path, env)
+    order = []
+    import oncall_copilot.app as appmod
+    real = appmod.TranscriptPipeline
+
+    class Spy(real):
+        def start(self):
+            order.append(app._guide is not None)
+            super().start()
+
+    orig = appmod.TranscriptPipeline
+    appmod.TranscriptPipeline = Spy
+    try:
+        start(app)
+        assert order == [True]  # guide exists before the first frame can arrive
+    finally:
+        appmod.TranscriptPipeline = orig
+    app.end_call()
+
+
+def test_stale_deep_reply_never_reaches_next_call(tmp_path):
+    from oncall_copilot.brain.schemas import DeepReply, Hypothesis
+    env = Env()
+    app = make_app(tmp_path, env)
+    start(app)
+    old_gen = app._call_gen
+    app.end_call()
+    app.start_call("second")
+    app._on_deep_done(old_gen, DeepReply(hypotheses=[Hypothesis(text="stale")]))
+    assert app.model.to_view()["drawer"]["troubleshooting"]["likely"] != "stale"
+    assert all(h["text"] != "stale" for h in app._cs.state.hypotheses)
+    app.end_call()
+
+
+def test_red_auth_at_start_updates_status_dot_and_fix(tmp_path):
+    env = Env()
+    app = make_app(tmp_path, env)
+    app._auth_check = lambda: HealthStatus(Level.RED, "Not signed in to Claude", "Run `claude auth login`")
+    start(app)
+    assert wait_for(lambda: app.model.to_view()["status"]["level"] == "red")
+    v = app.model.to_view()
+    assert v["status"]["text"] == "Not signed in to Claude" and v["transcript_only"] is True
+    assert env.sessions == []
+    app.end_call()
