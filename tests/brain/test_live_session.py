@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from oncall_copilot.brain.claude_cli import ClaudeCli, LiveSession
@@ -89,6 +91,11 @@ def test_each_turn_logged(make_cli, usage_path):
 def test_send_after_close_does_not_spawn(make_cli, argv_log):
     s = LiveSession(make_cli(), system="S", stage=LIVE)
     s.start()
+    # The child only logs argv once the interpreter has booted; closing earlier kills it
+    # before it writes anything (slow-startup shells), leaving no log to assert on.
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and not (argv_log.exists() and p_calls(argv_log)):
+        time.sleep(0.05)
     s.close()
     r = s.send("late")
     s.start()
