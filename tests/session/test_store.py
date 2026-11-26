@@ -1,0 +1,70 @@
+import sqlite3
+
+from oncall_copilot.session.models import Segment
+from oncall_copilot.session.store import CallStore
+
+
+def _segs():
+    return [
+        Segment("client", 0.0, 1.5, "first"),
+        Segment("engineer", 1.5, 3.0, "second"),
+        Segment("client", 3.0, 4.0, "third"),
+    ]
+
+
+def test_append_is_jsonl_and_ordered(tmp_path):
+    store = CallStore(tmp_path)
+    cs = store.new_call("ticket 42")
+    for s in _segs():
+        store.append_segment(cs, s)
+    path = tmp_path / "calls" / cs.call_id / "transcript.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 3
+    assert [__import__("json").loads(l)["text"] for l in lines] == ["first", "second", "third"]
+    assert store.load(cs.call_id) == cs
+
+
+def test_unicode_segment_roundtrip(tmp_path):
+    store = CallStore(tmp_path)
+    cs = store.new_call("Café “client” €")
+    seg = Segment("client", 0.0, 1.0, "Renée said “prix” is 5€ — ok")
+    store.append_segment(cs, seg)
+    loaded = store.load(cs.call_id)
+    assert loaded.segments == [seg]
+    assert loaded.ticket_context == "Café “client” €"
+
+
+def test_state_roundtrip(tmp_path):
+    store = CallStore(tmp_path)
+    cs = store.new_call()
+    cs.state.facts.append("vpn down")
+    cs.state.call_type = "network"
+    store.save_state(cs)
+    assert store.load(cs.call_id).state == cs.state
+
+
+def test_pending_report_listed_then_cleared_by_save_report(tmp_path):
+    store = CallStore(tmp_path)
+    cs = store.new_call()
+    store.mark_report_pending(cs.call_id)
+    assert store.pending_reports() == [cs.call_id]
+    store.save_report(cs, "# Report", {"k": "v"})
+    assert store.pending_reports() == []
+    d = tmp_path / "calls" / cs.call_id
+    assert (d / "report.md").read_text(encoding="utf-8") == "# Report"
+    assert store.load(cs.call_id).ended_at is not None
+
+
+def test_index_row_created(tmp_path):
+    store = CallStore(tmp_path)
+    cs = store.new_call()
+    con = sqlite3.connect(tmp_path / "calls.db")
+    row = con.execute(
+        "SELECT call_id, started_at, ended_at, status FROM calls"
+    ).fetchall()
+    con.close()
+    assert len(row) == 1
+    assert row[0][0] == cs.call_id
+    assert row[0][1] == cs.started_at.isoformat()
+    assert row[0][2] is None
+    assert row[0][3] == "active"
