@@ -34,6 +34,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not live'"
 pythonpath = ["src"]
 markers = [
   "live: uses the real Claude CLI",

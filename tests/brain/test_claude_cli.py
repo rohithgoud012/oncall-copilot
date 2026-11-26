@@ -50,6 +50,19 @@ def test_echo_roundtrip_unicode(make_cli):
     assert r.usage.thinking_tokens == 4 and r.usage.cache_read == 5 and r.usage.cache_creation == 3
 
 
+def test_multiline_roundtrip_no_crlf(make_cli):
+    r = make_cli().one_shot("line1\nline2", system="S", stage=LIVE, purpose="t")
+    assert r.ok and r.text == "line1\nline2"
+
+
+def test_system_file_has_no_crlf():
+    f = ClaudeCli.write_system_file("a\nb\n")
+    try:
+        assert Path(f).read_bytes() == b"a\nb\n"
+    finally:
+        Path(f).unlink()
+
+
 def test_json_payload_mode(set_mode, make_cli):
     set_mode('json:{"say":"hi"}')
     assert make_cli().one_shot("x", system="S", stage=LIVE, purpose="t").text == '{"say":"hi"}'

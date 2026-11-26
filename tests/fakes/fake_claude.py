@@ -2,7 +2,7 @@
 
 Env: FAKE_CLAUDE_ARGV_LOG (jsonl of {"argv", "cwd"}), FAKE_CLAUDE_AUTH (ok|logged_out|api_key),
 FAKE_CLAUDE_MODE (echo | json:<payload> | limit | auth | sleep:<s> | garbage).
-Task 3 adds a stream-json loop alongside `run_print` (reusing `respond`) plus `die_after:<n>`.
+Stream-json mode (`--input-format stream-json`) loops over `respond`; `die_after:<n>` exits after n results.
 """
 import json
 import os
@@ -40,6 +40,24 @@ def out(text):
     sys.stdout.buffer.flush()
 
 
+def run_stream(mode):
+    """stream-json: one JSON user line in -> one result line out. `die_after:<n>` exits after n results."""
+    die_after = int(mode.split(":", 1)[1]) if mode.startswith("die_after:") else None
+    if die_after is not None:
+        mode = "echo"
+    done = 0
+    for raw in sys.stdin.buffer:
+        if not raw.strip():
+            continue
+        content = json.loads(raw.decode("utf-8"))["message"]["content"]
+        text, _ = respond(mode, content)
+        out(text + "\n")
+        done += 1
+        if die_after is not None and done >= die_after:
+            return 0
+    return 0
+
+
 def run_print(mode):
     prompt = sys.stdin.buffer.read().decode("utf-8")
     text, code = respond(mode, prompt)
@@ -62,6 +80,8 @@ def main(argv):
                 "api_key": {"loggedIn": True, "authMethod": "api_key"}}[kind]
         out(json.dumps(body) + "\n")
         return 0
+    if "-p" in argv and "--input-format" in argv:
+        return run_stream(os.environ.get("FAKE_CLAUDE_MODE", "echo"))
     if "-p" in argv:
         return run_print(os.environ.get("FAKE_CLAUDE_MODE", "echo"))
     return 2
