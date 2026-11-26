@@ -53,7 +53,7 @@ def test_turn_message_snippets_and_ticket():
     sn = Snippet("a#1", "a", "s", "do the thing", 2.0)
     m = build_turn_message([seg("client", "hi")], [sn], ticket_context="T-1 sync broken")
     lines = m.splitlines()
-    assert lines[0].startswith("T-1") or "T-1 sync broken" in lines[0]
+    assert lines[0] == "[TICKET] T-1 sync broken"
     assert "C: hi" in lines and "[KB a#1] do the thing" in lines
     assert "[HELP]" not in m
 

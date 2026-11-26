@@ -50,3 +50,15 @@ def test_deep_and_report():
         "client_email": "hi", "ticket_note": "n", "coaching": {"went_well": ["a"], "try_next": ["b"]}}), Report)
     assert rep.status == "in_progress" and rep.next_steps[0].owner == "engineer"
     assert parse_model('{"summary":"only"}', Report) is None
+
+
+def test_chg_must_be_0_or_1():
+    assert parse_live_reply('{"chg":2}') is None
+    assert parse_live_reply('{"chg":-1}') is None
+    assert parse_live_reply('{"chg":1}').chg == 1
+
+
+def test_deep_clamps():
+    h = {"text": "t" * 300, "likelihood": "high", "evidence": "e" * 300, "src": "general"}
+    d = parse_model(json.dumps({"hypotheses": [h] * 5}), DeepReply)
+    assert len(d.hypotheses) == 3 and len(d.hypotheses[0].text) == 120 and len(d.hypotheses[0].evidence) == 120

@@ -33,7 +33,7 @@ class NextAction(BaseModel):
 
 
 class LiveReply(BaseModel):
-    chg: int
+    chg: Literal[0, 1]
     say: str | None = None
     next: NextAction | None = None
     cue: str | None = None
@@ -55,7 +55,7 @@ class Hypothesis(BaseModel):
     evidence: str = ""
     src: str = "general"
 
-    _t = field_validator("text", "evidence", mode="before")(_clip(200))
+    _t = field_validator("text", "evidence", mode="before")(_clip(120))
     _l = field_validator("likelihood", "src", mode="before")(_clip(40))
 
 
@@ -64,7 +64,7 @@ class DeepReply(BaseModel):
     next_steps: list[str] = Field(default_factory=list)
     ruled_out: list[str] = Field(default_factory=list)
 
-    _h = field_validator("hypotheses", mode="before")(lambda v: v[:4] if isinstance(v, list) else v)
+    _h = field_validator("hypotheses", mode="before")(lambda v: v[:3] if isinstance(v, list) else v)
     _n = field_validator("next_steps", "ruled_out", mode="before")(_clip_list(5, 160))
 
 

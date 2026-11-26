@@ -26,10 +26,14 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
+def _profile_text(root: Path) -> str:
+    profile = yaml.safe_load(_read(root / "config" / "engineer.yaml")) or {}
+    return yaml.safe_dump(profile, sort_keys=True, allow_unicode=True).strip()
+
+
 def build_live_system(root: Path) -> str:
     root = Path(root)
-    profile = yaml.safe_load(_read(root / "config" / "engineer.yaml")) or {}
-    profile_text = yaml.safe_dump(profile, sort_keys=True, allow_unicode=True).strip()
+    profile_text = _profile_text(root)
     playbooks = "\n\n".join(_read(p) for p in sorted((root / "playbooks").glob("*.md"), key=lambda p: p.name))
     out = _read(root / "prompts" / "live_guidance.md")
     for key, val in (("{schema}", LIVE_SCHEMA), ("{engineer_profile}", profile_text), ("{playbooks}", playbooks)):
@@ -89,28 +93,5 @@ def build_deep_prompt(state: CaseState, last20: Sequence[Segment], snippets: Seq
     return "\n".join(parts)
 
 
-def load_prompt(root: Path, name: str) -> str:
-    """Read ``prompts/<name>.md`` (deep_troubleshoot / post_call_report) verbatim."""
-    return _read(Path(root) / "prompts" / f"{name}.md")
-
-
-def build_report_system(root: Path) -> str:
-    profile = yaml.safe_load(_read(Path(root) / "config" / "engineer.yaml")) or {}
-    text = yaml.safe_dump(profile, sort_keys=True, allow_unicode=True).strip()
-    return load_prompt(root, "post_call_report").replace("{engineer_profile}", text)
-
-
-def build_report_prompt(state: CaseState, transcript: Sequence[Segment]) -> str:
-    """Compacted transcript: same-speaker runs merged into one line."""
-    merged: list[tuple[str, str]] = []
-    for s in transcript:
-        if merged and merged[-1][0] == s.speaker:
-            merged[-1] = (s.speaker, merged[-1][1] + " " + s.text)
-        else:
-            merged.append((s.speaker, s.text))
-    lines = [_line(Segment(sp, 0, 0, t)) for sp, t in merged]
-    return "Case state:\n" + (_state_text(state) or "(empty)") + "\nTranscript:\n" + "\n".join(lines)
-
-
 __all__ = ["build_live_system", "build_turn_message", "build_seed_message", "build_deep_prompt",
-           "build_report_system", "build_report_prompt", "load_prompt", "LIVE_SCHEMA"]
+           "LIVE_SCHEMA"]
