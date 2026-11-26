@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "oncall-copilot"
+version = "0.1.0"
+description = "Live on-call call guidance side panel (local audio, Claude via CLI subscription)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "PyAudioWPatch",
+  "onnxruntime",
+  "numpy",
+  "soxr",
+  "openvino-genai",
+  "faster-whisper",
+  "pywebview",
+  "rank-bm25",
+  "pypdf",
+  "pydantic>=2",
+  "pyyaml",
+  "keyboard",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+oncall-copilot = "oncall_copilot.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+markers = [
+  "live: uses the real Claude CLI",
+  "slow: slow test",
+]
