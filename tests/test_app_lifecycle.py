@@ -195,7 +195,7 @@ import time  # noqa: E402
 
 from oncall_copilot.brain.claude_cli import CallResult  # noqa: E402
 from tests.brain.test_report import REPORT  # noqa: E402
-from tests.test_app_guidance import GREEN, Env, FakeSession, make_app as make_guided, wait_for  # noqa: E402
+from tests.test_app_guidance import GREEN, REPLY as REPLY_JSON, Env, FakeSession, make_app as make_guided, wait_for  # noqa: E402
 
 RED = HealthStatus(Level.RED, "Claude CLI not found", "Install")
 
@@ -286,39 +286,70 @@ def test_post_call_shows_placeholder_while_writing(tmp_path):
     assert wait_for(lambda: post(app)["email"])
 
 
+def hold_report(app, env):
+    """Park the report worker before it builds its prompt, until env.report_gate is set."""
+    env.report_gate.clear()
+    orig = app._get_report_gen
+    app._get_report_gen = lambda: (env.report_gate.wait(5), orig())[1]
+
+
 def test_late_live_result_after_end_dropped(tmp_path):
     env = ReportEnv()
     env.live_gate.clear()
     app = make_guided(tmp_path, env)
+    hold_report(app, env)
     started(app)
     assert env.live_started.wait(8)  # a live turn is in flight
+    cs = app._cs
     app.end_call()
-    assert wait_for(lambda: post(app)["email"])
     before = app.model.to_view()
     env.live_gate.set()
-    time.sleep(0.5)
+    time.sleep(0.5)  # the slow turn returns and must be discarded
+    assert app.model.to_view() == before
+    assert "Which version?" not in cs.state.open_questions
+    env.report_gate.set()
+    assert wait_for(lambda: post(app)["email"])
     after = app.model.to_view()
-    assert after == before
-    assert after["say"] == "" and after["drawer"]["alt"] == []
-    # the report was written from the state at End call, not from the late reply
-    assert all("Which version?" not in p for p in env.report_prompts)
+    assert after["say"] == "" and after["drawer"]["alt"] == [] and after["mode"] == "post_call"
+    assert env.report_prompts and all("Which version?" not in p for p in env.report_prompts)
+
+
+def test_report_uses_state_snapshot_from_end_call(tmp_path):
+    """Defence in depth: even if a late reply still merges into the live state, the report ignores it."""
+    env = ReportEnv()
+    app = make_guided(tmp_path, env)
+    hold_report(app, env)
+    started(app)
+    app.wait_until_done(10)
+    cs, guide = app._cs, app._guide
+    app.end_call()
+    late = dict(json.loads(REPLY_JSON), alt=["Late question?"], facts=["late fact"])
+    guide._handle_reply(json.dumps(late))  # a racing worker merges after End call
+    assert "Late question?" in cs.state.open_questions and "late fact" in cs.state.facts
+    env.report_gate.set()
+    assert wait_for(lambda: post(app)["email"])
+    assert env.report_prompts
+    assert all("Late question?" not in p and "late fact" not in p for p in env.report_prompts)
 
 
 def test_late_deep_result_after_end_dropped(tmp_path):
     env = ReportEnv()
     env.deep_gate.clear()
     app = make_guided(tmp_path, env)
+    hold_report(app, env)
     started(app)
     assert wait_for(lambda: env.deep_calls == 1)
     cs = app._cs
     app.end_call()
-    assert wait_for(lambda: post(app)["email"])
     before = app.model.to_view()
     env.deep_gate.set()
-    time.sleep(0.5)
-    assert app.model.to_view() == before
+    time.sleep(0.5)  # the deep call returns and its result must be discarded
     assert cs.state.hypotheses == []
-    assert all("Stale cache" not in p for p in env.report_prompts)
+    assert app.model.to_view() == before
+    env.report_gate.set()
+    assert wait_for(lambda: post(app)["email"])
+    assert cs.state.hypotheses == []
+    assert env.report_prompts and all("Stale cache" not in p for p in env.report_prompts)
 
 
 def test_report_failure_shows_generate_button_and_retry(tmp_path):
@@ -445,3 +476,39 @@ def test_idle_monitor_started_after_startup_and_restarts_after_call(tmp_path):
     app.end_call()
     assert mon._thread is not None and mon._thread.is_alive()
     mon.stop()
+
+
+def _queue_old_call(app, text):
+    from oncall_copilot.session.models import Segment
+    old = app.store.new_call("old ticket")
+    app.store.append_segment(old, Segment("client", 0.0, 1.0, text))
+    app.store.save_state(old)
+    app.store.mark_report_pending(old.call_id)
+    return old
+
+
+def test_startup_retries_queued_reports_once_green(tmp_path):
+    env = ReportEnv()
+    app = make_guided(tmp_path, env)
+    old = _queue_old_call(app, "login fails")
+    app.startup().join(5)
+    d = app.store.call_dir(old.call_id)
+    assert wait_for(lambda: (d / "report.md").exists() and app.store.pending_reports() == [])
+    assert len(env.report_prompts) == 1 and "login fails" in env.report_prompts[0]
+    v = app.model.to_view()
+    assert v["mode"] == "idle" and v["post"]["email"] == ""  # panel untouched
+
+
+def test_startup_retry_skipped_when_nothing_queued_or_not_green(tmp_path):
+    env = ReportEnv()
+    app = make_guided(tmp_path, env)  # nothing queued: no tokens
+    app.startup().join(5)
+    time.sleep(0.3)
+    assert env.report_prompts == []
+    env2 = ReportEnv()
+    (tmp_path / "b").mkdir()
+    app2 = make_guided(tmp_path / "b", env2, health=RED)
+    _queue_old_call(app2, "x")
+    app2.startup().join(5)
+    time.sleep(0.3)
+    assert env2.report_prompts == [] and app2.store.pending_reports() != []

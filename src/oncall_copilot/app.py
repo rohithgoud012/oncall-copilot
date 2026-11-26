@@ -193,6 +193,8 @@ class App:
                 if self.model.to_view()["cue"] == self._fix_cue:
                     self.model.set_cue(None)
                 self._fix_cue = None
+            if st.level is Level.GREEN:
+                self._retry_queued_reports()
             if self._health_fn is None:
                 self._monitor = HealthMonitor(self._get_cli(), self.settings, self._on_health_change)
                 if self._cs is None:
@@ -367,6 +369,38 @@ class App:
                 self.model.set_report(report)
             else:
                 self.model.set_report_pending(True)
+
+    def _retry_queued_reports(self) -> None:
+        """Startup: generate reports queued by earlier calls. Costs nothing when none are queued."""
+        try:
+            if not self._guidance_available() or not self.store.pending_reports():
+                return
+        except Exception:
+            _log.exception("could not read the report queue")
+            return
+        threading.Thread(target=self._retry_worker, name="report-retry", daemon=True).start()
+
+    def _retry_worker(self) -> None:
+        try:
+            for call_id in self.store.pending_reports():
+                with self._call_lock:
+                    if call_id in self._reporting or (self._cs and self._cs.call_id == call_id):
+                        continue  # being written right now
+                    self._reporting.add(call_id)
+                try:
+                    cs = self.store.load(call_id)
+                    report = generate_and_save(self._get_report_gen(), cs, self.store)
+                except Exception:
+                    _log.exception("queued report failed for %s", call_id)
+                    report = None
+                with self._call_lock:
+                    self._reporting.discard(call_id)
+                    # the panel is only touched when this call is the one on screen
+                    if (report is not None and self._post_cs is not None
+                            and self._post_cs.call_id == call_id):
+                        self.model.set_report(report)
+        except Exception:
+            _log.exception("report retry failed")
 
     def generate_report(self) -> None:
         """The Generate report button: retry for the call shown in the post-call view."""
