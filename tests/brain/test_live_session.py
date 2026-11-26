@@ -86,6 +86,30 @@ def test_each_turn_logged(make_cli, usage_path):
     assert len(rows) == 2 and all(r["purpose"] == "live" for r in rows)
 
 
+def test_send_after_close_does_not_spawn(make_cli, argv_log):
+    s = LiveSession(make_cli(), system="S", stage=LIVE)
+    s.start()
+    s.close()
+    r = s.send("late")
+    s.start()
+    assert not r.ok and not s.alive and len(p_calls(argv_log)) == 1
+
+
+def test_dead_process_fails_fast(set_mode, make_cli):
+    import time
+    set_mode("die_after:1")
+    s = LiveSession(make_cli(), system="S", stage=StageCfg("haiku", "low", 20))
+    s.start()
+    try:
+        assert s.send("a").ok
+        time.sleep(0.5)  # let the reader queue the EOF sentinel
+        t0 = time.monotonic()
+        r = s.send("b")
+        assert not r.ok and time.monotonic() - t0 < 5
+    finally:
+        s.close()
+
+
 def test_timeout_kills_and_reports(set_mode, make_cli):
     set_mode("sleep:5")
     s = LiveSession(make_cli(), system="S", stage=StageCfg("haiku", "low", 0.5))

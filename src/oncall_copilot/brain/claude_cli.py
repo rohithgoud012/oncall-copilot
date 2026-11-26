@@ -234,13 +234,14 @@ class LiveSession:
         self._stderr: list[str] = []
         self._sys_file: str | None = None
         self._eof = False
+        self._closed = False
 
     @property
     def alive(self) -> bool:
         return self._proc is not None and not self._eof and self._proc.poll() is None
 
     def start(self) -> None:
-        if self._proc is not None:
+        if self._proc is not None or self._closed:
             return
         self._sys_file = self.cli.write_system_file(self.system)
         cmd = self.cli.base_args(self.stage.model, self.stage.effort, Path(self._sys_file), stream=True)
@@ -293,8 +294,6 @@ class LiveSession:
             self.start()
         if not self.alive:
             return self._finish(self._dead_result(t0))
-        while not self._results.empty():  # drop anything stale from an earlier turn
-            self._results.get_nowait()
         line = json.dumps({"type": "user", "message": {"role": "user", "content": text}},
                           ensure_ascii=False) + "\n"
         try:
@@ -325,7 +324,7 @@ class LiveSession:
 
     def close(self) -> None:
         proc, self._proc = self._proc, None
-        self._eof = True
+        self._eof = self._closed = True
         if proc is not None:
             try:
                 proc.stdin.close()
