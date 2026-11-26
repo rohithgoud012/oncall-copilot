@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "PyAudioWPatch",
-  "onnxruntime",
+  "onnxruntime<1.21",  # >=1.22 fails to load on this Windows 10 box (DLL init error)
   "numpy",
   "soxr",
   "openvino-genai",
@@ -31,6 +31,9 @@ oncall-copilot = "oncall_copilot.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+oncall_copilot = ["audio/silero_vad.onnx"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
