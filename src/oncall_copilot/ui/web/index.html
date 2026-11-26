@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OnCall Copilot</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="bar">
+  <span id="dot" class="dot checking"></span>
+  <span id="status-text"></span>
+  <span id="timer" hidden>0:00</span>
+  <button id="end" class="btn danger" hidden>End call</button>
+</header>
+
+<main id="idle">
+  <button id="start" class="btn primary big" disabled>Start call</button>
+  <details id="ticket">
+    <summary>+ Add ticket details (optional)</summary>
+    <textarea id="ticket-text" rows="5" placeholder="Ticket number, client, what is broken"></textarea>
+  </details>
+</main>
+
+<main id="live" hidden>
+  <section id="say-block">
+    <div class="label">SAY THIS</div>
+    <div id="say"></div>
+  </section>
+  <section id="next-block" hidden>
+    <span class="label">NEXT</span>
+    <span id="next"></span>
+    <span id="kb" class="badge" hidden>KB</span>
+  </section>
+  <div id="cue" hidden></div>
+</main>
+
+<footer id="foot" hidden>
+  <div id="foot-row">
+    <button id="more" class="link">More &#9662;</button>
+    <button id="help" class="btn" disabled title="Available with live guidance">Help me</button>
+  </div>
+  <div id="drawer" hidden>
+    <div class="group" id="g-alt" hidden><div class="label">Other questions</div><ul id="alt"></ul></div>
+    <div class="group" id="g-ts" hidden>
+      <div class="label">Troubleshooting</div>
+      <div id="likely"></div>
+      <ul id="done"></ul>
+    </div>
+    <div class="group" id="g-facts" hidden><div class="label">Facts</div><ul id="facts"></ul></div>
+    <div class="group">
+      <div class="label">Transcript</div>
+      <div id="transcript"><span class="muted">Listening...</span></div>
+    </div>
+  </div>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>

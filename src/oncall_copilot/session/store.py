@@ -36,6 +36,9 @@ class CallStore:
     def _call_dir(self, call_id: str) -> Path:
         return self._calls / call_id
 
+    def call_dir(self, call_id: str) -> Path:
+        return self._call_dir(call_id)
+
     def _write_json(self, path: Path, obj) -> None:
         path.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
 

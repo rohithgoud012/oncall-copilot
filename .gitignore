@@ -8,3 +8,4 @@ build/
 .superpowers/
 *.egg-info/
 .pytest_cache/
+kernel.errors.txt
