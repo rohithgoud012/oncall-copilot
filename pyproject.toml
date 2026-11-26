@@ -33,7 +33,7 @@ oncall-copilot = "oncall_copilot.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-oncall_copilot = ["audio/silero_vad.onnx"]
+oncall_copilot = ["audio/silero_vad.onnx", "audio/SILERO_VAD_LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

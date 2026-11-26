@@ -67,3 +67,33 @@ def test_silero_real_model_silence():
     det = SileroDetector()
     silence = np.zeros(FRAME, dtype=np.float32)
     assert all(det.is_speech(silence) is False for _ in range(5))
+
+
+def _load_speech():
+    import wave
+    from pathlib import Path
+
+    path = Path(__file__).parents[1] / "fixtures" / "speech_16k.wav"
+    with wave.open(str(path), "rb") as w:
+        assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 1, 2)
+        raw = w.readframes(w.getnframes())
+    pcm = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    n = len(pcm) // FRAME * FRAME
+    return pcm[:n].reshape(-1, FRAME)
+
+
+def test_silero_real_model_detects_speech():
+    det = SileroDetector()
+    flags = [det.is_speech(f) for f in _load_speech()]
+    assert sum(flags) >= len(flags) * 0.4
+
+
+def test_segmenter_with_silero_yields_utterance_then_silence():
+    seg = Segmenter(SileroDetector())
+    frames = list(_load_speech()) + [np.zeros(FRAME, dtype=np.float32)] * 30
+    out = []
+    for i, pcm in enumerate(frames):
+        out += seg.push(AudioFrame("client", pcm, i * DUR))
+    assert len(out) >= 1
+    assert out[0].end > out[0].start
+    assert not seg.in_speech
