@@ -55,17 +55,24 @@ class Bridge:
         self._loaded = True
         self.push()
 
+    def detach(self) -> None:
+        """The window is gone: further pushes are no-ops."""
+        with self._push_lock:
+            self._loaded = False
+            self._window = None
+
     def push(self) -> None:
         if not self._loaded or self._window is None:
             return
-        js = f"window.render({json.dumps(self.model.to_view())})"
         with self._push_lock:
             try:
+                js = f"window.render({json.dumps(self.model.to_view())})"
                 self._window.evaluate_js(js)
             except Exception:
                 _log.warning("could not push view (window closed?)", exc_info=True)
 
-    def run(self, on_started: Callable[[], None] | None = None) -> None:
+    def run(self, on_started: Callable[[], None] | None = None,
+            on_closed: Callable[[], None] | None = None) -> None:
         """Open the window and block until it is closed (must be the main thread)."""
         import webview
 
@@ -81,4 +88,10 @@ class Bridge:
             width=self.width, height=height, x=x, y=y, on_top=self.always_on_top,
             resizable=False, background_color="#14171c")
         window.events.loaded += lambda: self.attach(window)
+        def closed() -> None:
+            self.detach()
+            if on_closed is not None:
+                on_closed()
+
+        window.events.closed += closed
         webview.start(on_started)

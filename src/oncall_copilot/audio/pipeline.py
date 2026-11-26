@@ -40,7 +40,11 @@ class TranscriptPipeline:
         retry_delay_s: float = 1.0,
         max_hold_s: float = MAX_HOLD_S,
         clock: Callable[[], float] = time.monotonic,
+        silence_ms: int = 600,
+        max_utterance_ms: int = 15000,
     ):
+        self._silence_ms = silence_ms
+        self._max_utterance_ms = max_utterance_ms
         self._sources = sources
         self._detector_factory = detector_factory
         self._transcriber = transcriber
@@ -101,7 +105,7 @@ class TranscriptPipeline:
 
     # -- capture side ------------------------------------------------------
     def _capture(self, idx: int, src: AudioSource) -> None:
-        seg = Segmenter(self._detector_factory())
+        seg = Segmenter(self._detector_factory(), self._silence_ms, self._max_utterance_ms)
         speaker: Speaker | None = None
         speaking = False
         in_outage = False  # notify once per outage, again only after a recovery

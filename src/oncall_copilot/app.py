@@ -24,6 +24,8 @@ from oncall_copilot.ui.model import PanelModel
 
 _log = logging.getLogger(__name__)
 SPEECH_UNAVAILABLE = "Speech model unavailable"
+LOADING_SPEECH = "Loading speech model..."
+AUDIO_UNAVAILABLE = "Audio unavailable"
 
 
 def default_sources(s: Settings, on_device_change: Callable[[], None] | None = None) -> list[AudioSource]:
@@ -95,6 +97,7 @@ class App:
         self._call_lock = threading.Lock()
         self._cs: CallSession | None = None
         self._pipeline: TranscriptPipeline | None = None
+        self._fix_cue: str | None = None
 
     # -- startup -------------------------------------------------------------
     def _get_cli(self) -> ClaudeCli:
@@ -119,9 +122,15 @@ class App:
             self.model.set_health(st)
             _log.info("startup health: %s %s", st.level.value, st.message)
             if st.level is not Level.GREEN and st.fix:
-                self.model.set_cue(st.fix)
+                self._fix_cue = st.fix
+                if self._cs is None:
+                    self.model.set_cue(st.fix)
+            elif self._fix_cue is not None:
+                if self.model.to_view()["cue"] == self._fix_cue:
+                    self.model.set_cue(None)
+                self._fix_cue = None
             if self._health_fn is None:
-                self._monitor = HealthMonitor(self._get_cli(), self.settings, self.model.set_health)
+                self._monitor = HealthMonitor(self._get_cli(), self.settings, self._on_health_change)
                 if self._cs is None:
                     self._monitor.start_idle()
 
@@ -132,6 +141,13 @@ class App:
         threading.Thread(target=lambda: (t.join(), self._get_transcriber()),
                          name="stt-preload", daemon=True).start()
         return t
+
+    def _on_health_change(self, st: HealthStatus) -> None:
+        self.model.set_health(st)
+        if st.level is Level.GREEN and self._fix_cue is not None:
+            if self.model.to_view()["cue"] == self._fix_cue:
+                self.model.set_cue(None)
+            self._fix_cue = None
 
     def _get_transcriber(self) -> Transcriber | None:
         with self._stt_lock:
@@ -152,18 +168,39 @@ class App:
             cs = self.store.new_call(ticket_context)
             self._cs = cs
             self.model.start_call()
-            transcriber = self._get_transcriber()
+        # The model load can take a long time: do it outside the lock so End call works.
+        if self._transcriber is None:
+            self.model.set_cue(LOADING_SPEECH)
+        transcriber = self._get_transcriber()
+        with self._call_lock:
+            if self._cs is not cs:
+                return  # call ended while the model loaded
             if transcriber is None:
                 self.model.set_cue(SPEECH_UNAVAILABLE)
                 return
-            sources = self._make_sources(cs)
-            self._pipeline = TranscriptPipeline(
-                sources, self._detector_factory, transcriber, self._vocab,
-                on_segment=lambda seg: self._on_segment(cs, seg),
-                on_speaking=self._on_speaking,
-                on_notice=self.model.set_cue,
-            )
-            self._pipeline.start()
+            if self.model.to_view()["cue"] == LOADING_SPEECH:
+                self.model.set_cue(None)
+            sources: list[AudioSource] = []
+            try:
+                sources = self._make_sources(cs)
+                pipeline = TranscriptPipeline(
+                    sources, self._detector_factory, transcriber, self._vocab,
+                    on_segment=lambda seg: self._on_segment(cs, seg),
+                    on_speaking=self._on_speaking,
+                    on_notice=self.model.set_cue,
+                    silence_ms=self.settings.vad.silence_ms,
+                    max_utterance_ms=self.settings.vad.max_utterance_ms,
+                )
+                pipeline.start()
+                self._pipeline = pipeline
+            except Exception:
+                _log.exception("could not start audio capture")
+                for src in sources:
+                    try:
+                        src.close()
+                    except Exception:
+                        _log.exception("source close failed")
+                self.model.set_cue(AUDIO_UNAVAILABLE)
 
     def _make_sources(self, cs: CallSession) -> list[AudioSource]:
         def notice() -> None:
@@ -175,8 +212,18 @@ class App:
             sources = default_sources(self.settings, notice)
         if self.settings.audio.keep_audio:
             folder = self.store.call_dir(cs.call_id)
-            sources = [_WavTee(src, folder / f"{getattr(src, 'speaker', None) or f'source{i}'}.wav")
-                       for i, src in enumerate(sources)]
+            tees: list[AudioSource] = []
+            try:
+                for i, src in enumerate(sources):
+                    name = getattr(src, "speaker", None) or f"source{i}"
+                    tees.append(_WavTee(src, folder / f"{name}.wav"))
+            except Exception:
+                for tee in tees:
+                    tee.close()
+                for src in sources:
+                    src.close()
+                raise
+            sources = tees
         return sources
 
     def _on_segment(self, cs: CallSession, seg: Segment) -> None:

@@ -70,7 +70,7 @@ def cmd_run(root: Path) -> int:
     bridge = Bridge(app.model, api, width=s.ui.width, always_on_top=s.ui.always_on_top)
     _log.info("opening panel")
     try:
-        bridge.run(on_started=app.startup)
+        bridge.run(on_started=app.startup, on_closed=app.shutdown)
     finally:
         _log.info("panel closed")
         app.shutdown()

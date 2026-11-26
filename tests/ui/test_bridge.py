@@ -39,3 +39,32 @@ def test_api_exposes_only_three_calls():
     api = PanelApi(lambda t: None, lambda: None, lambda: None)
     public = {n for n in dir(api) if not n.startswith("_")}
     assert public == {"start_call", "end_call", "toggle_drawer"}
+
+
+def test_concurrent_pushes_end_on_final_state():
+    import threading
+
+    m = PanelModel()
+    w = FakeWindow()
+    Bridge(m, object()).attach(w)
+
+    def hammer(prefix):
+        for i in range(100):
+            m.set_cue(f"{prefix}{i}")
+
+    ts = [threading.Thread(target=hammer, args=(p,)) for p in "ab"]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    m.set_cue("final")
+    last = w.calls[-1]
+    assert json.loads(last[len("window.render("):-1])["cue"] == "final"
+
+
+def test_detach_makes_push_noop():
+    m = PanelModel()
+    b = Bridge(m, object())
+    w = FakeWindow()
+    b.attach(w)
+    b.detach()
+    m.set_cue("x")
+    assert len(w.calls) == 1

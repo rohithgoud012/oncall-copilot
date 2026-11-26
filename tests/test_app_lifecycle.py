@@ -95,3 +95,94 @@ def test_start_disabled_until_health_returns_and_red_is_transcript_only(tmp_path
     app.start_call("")
     assert app.model.to_view()["transcript_only"] is True
     app.end_call()
+
+
+def test_sources_factory_failure_leaves_endable_call(tmp_path):
+    app = make_app(tmp_path, True)
+
+    def boom(_s):
+        raise OSError("no device")
+
+    app._sources_factory = boom
+    app.startup().join(5)
+    app.start_call("")
+    v = app.model.to_view()
+    assert v["mode"] == "live" and v["cue"] == "Audio unavailable"
+    app.end_call()
+    assert app.model.to_view()["mode"] == "idle"
+
+
+def test_second_wav_failure_closes_first_source(tmp_path, monkeypatch):
+    app = make_app(tmp_path, True)
+    closed = []
+    real_factory = app._sources_factory
+
+    def factory(s):
+        srcs = real_factory(s)
+        for src in srcs:
+            orig = src.close
+            src.close = lambda orig=orig: (closed.append(1), orig())
+        return srcs
+
+    app._sources_factory = factory
+    import oncall_copilot.app as appmod
+    real = appmod._WavTee
+    n = []
+
+    def flaky(src, path):
+        n.append(1)
+        if len(n) == 2:
+            raise OSError("disk")
+        return real(src, path)
+
+    monkeypatch.setattr(appmod, "_WavTee", flaky)
+    app.startup().join(5)
+    app.start_call("")
+    assert app.model.to_view()["cue"] == "Audio unavailable"
+    assert len(closed) >= 2
+    app.end_call()
+
+
+def test_end_call_during_model_load_does_not_hang(tmp_path):
+    import threading
+    gate = threading.Event()
+    tr = FakeTranscriber({0.3: "a", 0.6: "b"})
+
+    def slow(_s):
+        gate.wait(10)
+        return tr
+
+    app = make_app(tmp_path, False, transcriber_factory=slow)
+    t = threading.Thread(target=app.start_call, args=("",))
+    t.start()
+    for _ in range(100):
+        if app.model.to_view()["cue"] == "Loading speech model...":
+            break
+        threading.Event().wait(0.05)
+    assert app.model.to_view()["cue"] == "Loading speech model..."
+    app.end_call()  # must not block on the load
+    assert app.model.to_view()["mode"] == "idle"
+    gate.set()
+    t.join(5)
+    assert app.model.to_view()["mode"] == "idle"
+
+
+def test_fix_cue_cleared_when_health_turns_green(tmp_path):
+    app = make_app(tmp_path, False,
+                   health=lambda: HealthStatus(Level.RED, "Not signed in", "Run login"))
+    app.startup().join(5)
+    assert app.model.to_view()["cue"] == "Run login"
+    app._on_health_change(HealthStatus(Level.GREEN, "Connected"))
+    assert app.model.to_view()["cue"] is None
+
+
+def test_vad_settings_reach_segmenter(tmp_path, monkeypatch):
+    import oncall_copilot.audio.pipeline as pm
+    seen = []
+    real = pm.Segmenter
+    monkeypatch.setattr(pm, "Segmenter", lambda d, s, m: (seen.append((s, m)), real(d, s, m))[1])
+    app = make_app(tmp_path, False)
+    app.settings.vad.silence_ms = 321
+    app.settings.vad.max_utterance_ms = 4321
+    run_call(app)
+    assert (321, 4321) in seen
