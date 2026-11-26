@@ -6,6 +6,8 @@ import time
 from typing import Callable, Literal
 
 from oncall_copilot.brain.health import HealthStatus, Level
+from oncall_copilot.brain.live import GuidanceStatus, GuidanceUpdate
+from oncall_copilot.brain.schemas import DeepReply
 from oncall_copilot.session.models import Segment
 
 Mode = Literal["idle", "live", "post_call"]
@@ -24,6 +26,21 @@ class PanelModel:
         self._drawer_open = False
         self._transcript_only = False
         self._transcript: list[dict] = []
+        self._reset_guidance()
+
+    def _reset_guidance(self) -> None:
+        self._say = ""
+        self._next = {"kind": "", "text": "", "kb": False}
+        self._guidance_cue: str | None = None
+        self._status_cue: str | None = None
+        self._alt: list[str] = []
+        self._facts: list[str] = []
+        self._likely = ""
+        self._steps: list[str] = []
+        self._done: list[str] = []
+        self._changed_fields: list[str] = []
+        self._pending_guidance: GuidanceUpdate | None = None
+        self._pending_deep: DeepReply | None = None
 
     def subscribe(self, callback: Callable[[], None]) -> None:
         self._subs.append(callback)
@@ -46,6 +63,7 @@ class PanelModel:
             self._cue = None
             self._drawer_open = False
             self.engineer_speaking = False
+            self._reset_guidance()
         self._changed()
 
     def end_call(self) -> None:
@@ -57,6 +75,12 @@ class PanelModel:
             self._cue = None
             self._drawer_open = False
             self.engineer_speaking = False
+            self._reset_guidance()
+        self._changed()
+
+    def set_transcript_only(self, b: bool) -> None:
+        with self._lock:
+            self._transcript_only = b
         self._changed()
 
     def add_segment(self, seg: Segment) -> None:
@@ -67,7 +91,67 @@ class PanelModel:
     def set_engineer_speaking(self, b: bool) -> None:
         with self._lock:
             self.engineer_speaking = b
+            if not b:
+                self._flush_pending()
         self._changed()
+
+    # -- guidance: nothing changes on screen while the engineer is speaking ----
+    def apply_guidance(self, u: GuidanceUpdate) -> None:
+        with self._lock:
+            if self.mode != "live":
+                return  # late result after End call
+            self._pending_guidance = u  # only the latest pending update survives
+            self._flush_pending()
+        self._changed()
+
+    def apply_deep(self, r: DeepReply) -> None:
+        with self._lock:
+            if self.mode != "live":
+                return
+            self._pending_deep = r
+            self._flush_pending()
+        self._changed()
+
+    def apply_status(self, st: GuidanceStatus) -> None:
+        """Paused/resumed uses the cue line; a connectivity warning is not held back."""
+        with self._lock:
+            if self.mode != "live":
+                return
+            self._status_cue = st.message if st.paused else None
+        self._changed()
+
+    def mark_asked(self, text: str) -> None:
+        key = " ".join(text.lower().split())
+        with self._lock:
+            self._alt = [a for a in self._alt if " ".join(a.lower().split()) != key]
+        self._changed()
+
+    def _flush_pending(self) -> None:
+        if self.engineer_speaking:
+            return
+        u, self._pending_guidance = self._pending_guidance, None
+        if u is not None:
+            changed: list[str] = []
+            if u.say is not None and u.say != self._say:
+                self._say = u.say
+                changed.append("say")
+            if u.next is not None:
+                nxt = {"kind": u.next.kind, "text": u.next.text, "kb": bool(u.kb)}
+                if nxt != self._next:
+                    self._next = nxt
+                    changed.append("next")
+            elif self._next["kb"] != u.kb:
+                self._next = {**self._next, "kb": bool(u.kb)}
+            self._guidance_cue = u.cue
+            self._alt = list(u.alt)
+            seen = {f.lower() for f in self._facts}
+            self._facts += [f for f in u.facts if f.lower() not in seen]
+            self._changed_fields = changed
+        d, self._pending_deep = self._pending_deep, None
+        if d is not None:
+            self._likely = d.hypotheses[0].text if d.hypotheses else ""
+            self._steps = list(d.next_steps)
+            self._done = list(d.ruled_out)
 
     def set_cue(self, text: str | None) -> None:
         with self._lock:
@@ -94,14 +178,16 @@ class PanelModel:
                 "mode": self.mode,
                 "status": status,
                 "timer_s": timer,
-                "say": "",
-                "next": {"kind": "", "text": "", "kb": False},
-                "cue": self._cue,
+                "say": self._say,
+                "next": dict(self._next),
+                "cue": self._status_cue or self._cue or self._guidance_cue,
+                "changed": list(self._changed_fields),
                 "drawer_open": self._drawer_open,
                 "drawer": {
-                    "alt": [],
-                    "troubleshooting": {"likely": "", "done": []},
-                    "facts": [],
+                    "alt": list(self._alt),
+                    "troubleshooting": {"likely": self._likely, "steps": list(self._steps),
+                                        "done": list(self._done)},
+                    "facts": list(self._facts),
                     "transcript": list(self._transcript),
                 },
                 "transcript_only": self._transcript_only,

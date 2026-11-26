@@ -3,19 +3,28 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import wave
 from pathlib import Path
 from typing import Callable, Iterator
 
 import numpy as np
 
-from oncall_copilot.audio.capture import AudioFrame, AudioSource, WasapiCapture
+from oncall_copilot.audio.capture import _T0, AudioFrame, AudioSource, WasapiCapture
 from oncall_copilot.audio.pipeline import DEVICE_NOTICE, TranscriptPipeline
 from oncall_copilot.audio.vad import SileroDetector
-from oncall_copilot.brain.claude_cli import ClaudeCli
-from oncall_copilot.brain.health import HealthMonitor, HealthStatus, Level, check_startup
+from oncall_copilot.brain.claude_cli import CallResult, ClaudeCli, LiveSession
+from oncall_copilot.brain.deep import DeepAnalyzer
+from oncall_copilot.brain.gates import TurnGate
+from oncall_copilot.brain.health import (HealthMonitor, HealthStatus, Level, check_auth_only,
+                                         check_startup)
+from oncall_copilot.brain.live import GuidanceStatus, GuidanceUpdate, LiveGuide
+from oncall_copilot.brain.prompts import build_live_system
+from oncall_copilot.brain.schemas import DeepReply
 from oncall_copilot.brain.usage import UsageLog
 from oncall_copilot.config import Settings
+from oncall_copilot.kb.base import KnowledgeSource, Snippet
+from oncall_copilot.kb.local_bm25 import LocalBM25Source
 from oncall_copilot.session.models import CallSession, Segment, Speaker
 from oncall_copilot.session.store import CallStore
 from oncall_copilot.stt import make_transcriber
@@ -26,6 +35,21 @@ _log = logging.getLogger(__name__)
 SPEECH_UNAVAILABLE = "Speech model unavailable"
 LOADING_SPEECH = "Loading speech model..."
 AUDIO_UNAVAILABLE = "Audio unavailable"
+HOTKEY = "ctrl+shift+space"
+TICK_S = 0.25
+
+
+def register_hotkey(callback: Callable[[], None], add_hotkey: Callable | None = None) -> bool:
+    """Bind Ctrl+Shift+Space. A failure (no hook permission, no lib) is logged, never raised."""
+    try:
+        if add_hotkey is None:
+            import keyboard
+            add_hotkey = keyboard.add_hotkey
+        add_hotkey(HOTKEY, callback)
+        return True
+    except Exception:
+        _log.exception("could not register hotkey %s", HOTKEY)
+        return False
 
 
 def default_sources(s: Settings, on_device_change: Callable[[], None] | None = None) -> list[AudioSource]:
@@ -80,6 +104,10 @@ class App:
         transcriber_factory: Callable[[Settings], Transcriber] = make_transcriber,
         detector_factory: Callable[[], object] | None = None,
         vocab_hint: str = "",
+        root: Path | None = None,
+        kb: KnowledgeSource | None = None,
+        live_session_factory: Callable[[], LiveSession] | None = None,
+        auth_check: Callable[[], HealthStatus] | None = None,
     ):
         self.settings = settings
         self.model = model or PanelModel()
@@ -98,6 +126,19 @@ class App:
         self._cs: CallSession | None = None
         self._pipeline: TranscriptPipeline | None = None
         self._fix_cue: str | None = None
+        # live guidance (needs `root` for prompts and the knowledge folder; else transcript-only)
+        self._root = Path(root) if root is not None else None
+        self._kb = kb
+        self._live_session_factory = live_session_factory
+        self._auth_check = auth_check
+        self._live_system: str | None = None
+        self._state_lock = threading.Lock()  # CaseState is shared with LiveGuide's worker
+        self._call_gen = 0                   # bumped on start and end: drops late results
+        self._guide: LiveGuide | None = None
+        self._deep: DeepAnalyzer | None = None
+        self._tick_stop = threading.Event()
+        self._tick_thread: threading.Thread | None = None
+        self._client_speaking = False
 
     # -- startup -------------------------------------------------------------
     def _get_cli(self) -> ClaudeCli:
@@ -193,6 +234,7 @@ class App:
                 )
                 pipeline.start()
                 self._pipeline = pipeline
+                self._start_guidance(cs, ticket_context)
             except Exception:
                 _log.exception("could not start audio capture")
                 for src in sources:
@@ -229,10 +271,15 @@ class App:
     def _on_segment(self, cs: CallSession, seg: Segment) -> None:
         self.store.append_segment(cs, seg)
         self.model.add_segment(seg)
+        guide = self._guide
+        if guide is not None and self._cs is cs:
+            guide.on_segment(seg)
 
     def _on_speaking(self, speaker: Speaker, flag: bool) -> None:
         if speaker == "engineer":
             self.model.set_engineer_speaking(flag)
+        else:
+            self._client_speaking = flag
 
     def wait_until_done(self, timeout: float | None = None) -> None:
         """Block until WAV-backed sources are exhausted and transcribed (tests, replay)."""
@@ -245,12 +292,178 @@ class App:
             if cs is None:
                 return
             self._cs = self._pipeline = None
+            self._stop_guidance()
             if pipeline is not None:
                 pipeline.stop()
             self.store.save_state(cs)
             self.model.end_call()
             if self._monitor is not None:
                 self._monitor.start_idle()
+
+    # -- live guidance -----------------------------------------------------------
+    def _guidance_available(self) -> bool:
+        return self._root is not None and (
+            self._live_session_factory is not None or self._cli is not None
+            or self._health_fn is None)
+
+    def _get_live_system(self) -> str:
+        if self._live_system is None:
+            self._live_system = build_live_system(self._root)
+        return self._live_system
+
+    def _get_kb(self) -> KnowledgeSource:
+        if self._kb is None:
+            self._kb = LocalBM25Source(self._root / "knowledge")
+        return self._kb
+
+    def _make_live_session(self) -> LiveSession:
+        if self._live_session_factory is not None:
+            return self._live_session_factory()
+        return LiveSession(self._get_cli(), system=self._get_live_system(),
+                           stage=self.settings.claude.stages["live"])
+
+    def _auth(self) -> HealthStatus:
+        if self._auth_check is not None:
+            return self._auth_check()
+        return check_auth_only(self._get_cli())
+
+    def _start_guidance(self, cs: CallSession, ticket: str) -> None:
+        """Called under the call lock once capture runs: never blocks the audio."""
+        if self.model.to_view()["transcript_only"] or not self._guidance_available():
+            self.model.set_transcript_only(True)
+            return
+        try:
+            gate = TurnGate(self.settings.gates.min_gap_s, self.settings.gates.quiet_s)
+            self._call_gen += 1
+            gen = self._call_gen
+            guide = LiveGuide(
+                self._make_live_session, gate, self._get_kb(), cs.state, self.settings,
+                on_update=lambda u: self._on_guidance(gen, u),
+                on_status=lambda st: self._on_guidance_status(gen, st),
+                on_needs_deeper=lambda: self._request_deep(gen),
+                on_result=self._on_live_result,
+                auth_check=self._auth)
+            deep_system = (self._root / "prompts" / "deep_troubleshoot.md").read_text(
+                encoding="utf-8").strip()
+            self._deep = DeepAnalyzer(self._get_cli(), self.settings, deep_system,
+                                      lambda r: self._on_deep_done(gen, r))
+        except Exception:
+            _log.exception("live guidance unavailable; transcript-only")
+            self.model.set_transcript_only(True)
+            return
+        self._guide = guide
+        threading.Thread(target=self._begin_guidance, args=(gen, guide, ticket),
+                         name="guide-begin", daemon=True).start()
+
+    def _begin_guidance(self, gen: int, guide: LiveGuide, ticket: str) -> None:
+        try:
+            ok = False
+            if self._auth().level is not Level.RED:
+                ok = guide.begin(ticket)
+            if gen != self._call_gen:
+                return
+            if not ok and not guide.paused:
+                # auth failed before any session existed: transcript-only, nothing to recheck
+                self.model.set_transcript_only(True)
+                guide.end()
+                return
+            # begin() False after a failed pre-warm leaves the guide paused; the tick loop
+            # keeps rechecking, so guidance can still resume mid-call.
+            self._tick_stop.clear()
+            t = threading.Thread(target=self._tick_loop, args=(gen, guide), name="guide-tick",
+                                 daemon=True)
+            self._tick_thread = t
+            t.start()
+        except Exception:
+            _log.exception("guidance start failed")
+
+    def _tick_loop(self, gen: int, guide: LiveGuide) -> None:
+        """The only caller of guide.tick() (it is not re-entrant) and of recheck()."""
+        recheck_s = self.settings.timers.offline_recheck_s
+        next_recheck: float | None = None
+        while not self._tick_stop.wait(TICK_S):
+            if gen != self._call_gen:
+                return
+            try:
+                if guide.paused:
+                    mono = time.monotonic()
+                    if next_recheck is None:
+                        next_recheck = mono + recheck_s
+                    elif mono >= next_recheck:
+                        next_recheck = None
+                        guide.recheck()
+                    continue
+                next_recheck = None
+                guide.tick(time.monotonic() - _T0,  # same time base as segment times
+                           self.model.engineer_speaking, self._client_speaking)
+            except Exception:
+                _log.exception("guidance tick failed")
+
+    def _stop_guidance(self) -> None:
+        self._call_gen += 1  # late results from the ended call are dropped
+        self._tick_stop.set()
+        guide, self._guide = self._guide, None
+        deep, self._deep = self._deep, None
+        if guide is not None:
+            guide.end()
+        if deep is not None:
+            deep.cancel()
+        t, self._tick_thread = self._tick_thread, None
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=1.0)
+
+    def _on_guidance(self, gen: int, u: GuidanceUpdate) -> None:
+        if gen == self._call_gen:
+            self.model.apply_guidance(u)
+
+    def _on_guidance_status(self, gen: int, st: GuidanceStatus) -> None:
+        if gen == self._call_gen:
+            self.model.apply_status(st)
+
+    def _on_live_result(self, res: CallResult) -> None:
+        if self._monitor is not None:
+            self._monitor.report(res)
+
+    def _request_deep(self, gen: int | None = None) -> bool:
+        cs, deep = self._cs, self._deep
+        if cs is None or deep is None or (gen is not None and gen != self._call_gen):
+            return False
+        last20 = list(cs.segments[-20:])
+        query = " ".join(sg.text for sg in last20 if sg.speaker == "client")[-400:]
+        snippets: list[Snippet] = []
+        if query:
+            try:
+                snippets = list(self._get_kb().search(query, 3))
+            except Exception:
+                _log.exception("kb search failed")
+        with self._state_lock:
+            return deep.request(cs.state, last20, snippets, time.monotonic())
+
+    def _on_deep_done(self, gen: int, reply: DeepReply) -> None:
+        cs = self._cs
+        if cs is None or gen != self._call_gen:
+            return
+        with self._state_lock:
+            if gen != self._call_gen:
+                return
+            cs.state.merge_deep(reply)
+        self.model.apply_deep(reply)
+
+    # -- panel / hotkey actions --------------------------------------------------
+    def help_now(self) -> None:
+        guide = self._guide
+        if guide is not None:
+            guide.help_now()
+
+    def think_deeper(self) -> None:
+        self._request_deep()
+
+    def mark_asked(self, text: str) -> None:
+        cs = self._cs
+        if cs is not None:
+            with self._state_lock:
+                cs.state.mark_asked(text)
+        self.model.mark_asked(text)
 
     def shutdown(self) -> None:
         self.end_call()

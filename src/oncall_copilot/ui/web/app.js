@@ -9,10 +9,27 @@ function fmt(s) {
   return m + ":" + String(s % 60).padStart(2, "0");
 }
 
-function fillList(id, groupId, items) {
+let lastSay = "";
+let lastNext = "";
+
+function fillList(id, groupId, items, onClick) {
   const ul = $(id);
-  ul.replaceChildren(...items.map((t) => Object.assign(document.createElement("li"), { textContent: t })));
-  $(groupId).hidden = items.length === 0;
+  ul.replaceChildren(...items.map((t) => {
+    const li = Object.assign(document.createElement("li"), { textContent: t });
+    if (onClick) { li.className = "ask"; li.title = "Click when asked"; li.addEventListener("click", () => onClick(t)); }
+    return li;
+  }));
+  if (groupId) $(groupId).hidden = items.length === 0;
+}
+
+// Fade in new text (150 ms) and highlight it for 1 s; only when the text really changed.
+function flash(id, changed) {
+  const el = $(id);
+  el.classList.remove("hl");
+  if (!changed) return;
+  void el.offsetWidth; // restart the animation
+  el.classList.add("hl");
+  setTimeout(() => el.classList.remove("hl"), 1000);
 }
 
 function renderTranscript(lines) {
@@ -62,20 +79,26 @@ window.render = function (v) {
   if (timerBase === null || Math.abs(nowBase - timerBase) > 1500) timerBase = nowBase;
   tick();
 
+  const sayNew = v.changed.includes("say") && v.say !== lastSay;
+  const nextNew = v.changed.includes("next") && v.next.text !== lastNext;
   $("say").textContent = v.say;
   $("next-block").hidden = !v.next.text;
   $("next").textContent = v.next.text;
+  if (sayNew) flash("say", true);
+  if (nextNew) flash("next", true);
+  lastSay = v.say;
+  lastNext = v.next.text;
   $("kb").hidden = !v.next.kb;
   $("cue").hidden = !v.cue;
   $("cue").textContent = v.cue || "";
 
   $("drawer").hidden = !v.drawer_open;
   $("more").innerHTML = v.drawer_open ? "More &#9652;" : "More &#9662;";
-  fillList("alt", "g-alt", v.drawer.alt);
+  fillList("alt", "g-alt", v.drawer.alt, (q) => api().mark_asked(q));
   const ts = v.drawer.troubleshooting;
   $("likely").textContent = ts.likely ? "Likely: " + ts.likely : "";
-  fillList("done", "g-ts", ts.done.map((d) => "Done: " + d));
-  $("g-ts").hidden = !ts.likely && ts.done.length === 0;
+  fillList("steps", null, ts.steps.map((d) => "Next: " + d));
+  fillList("done", null, ts.done.map((d) => "Ruled out: " + d));
   fillList("facts", "g-facts", v.drawer.facts);
   renderTranscript(v.drawer.transcript);
 };
@@ -90,4 +113,6 @@ $("start").addEventListener("click", () => {
   api().start_call($("ticket-text").value || "");
 });
 $("end").addEventListener("click", () => api().end_call());
+$("help").addEventListener("click", () => api().help_now());
+$("deeper").addEventListener("click", () => api().think_deeper());
 $("more").addEventListener("click", () => api().toggle_drawer());

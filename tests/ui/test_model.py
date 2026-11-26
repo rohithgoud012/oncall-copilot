@@ -1,9 +1,11 @@
 from oncall_copilot.brain.health import HealthStatus, Level
+from oncall_copilot.brain.live import GuidanceStatus, GuidanceUpdate
+from oncall_copilot.brain.schemas import DeepReply, Hypothesis, NextAction
 from oncall_copilot.session.models import Segment
 from oncall_copilot.ui.model import PanelModel
 
 KEYS = {"mode", "status", "timer_s", "say", "next", "cue", "drawer_open", "drawer",
-        "transcript_only", "post"}
+        "transcript_only", "post", "changed"}
 
 
 def test_idle_view():
@@ -82,3 +84,94 @@ def test_subscribers_notified_and_engineer_speaking_flag():
     m.set_cue("x")
     assert m.engineer_speaking is True
     assert len(seen) == 2
+
+
+def upd(say="Could you share the error text?", nxt=("ask", "Get the exact error"), cue=None,
+        alt=(), facts=(), kb=False):
+    return GuidanceUpdate(say=say, next=NextAction(kind=nxt[0], text=nxt[1]) if nxt else None,
+                          cue=cue, alt=list(alt), facts=list(facts), kb=kb)
+
+
+def live_model():
+    m = PanelModel()
+    m.start_call()
+    return m
+
+
+def test_guidance_frozen_while_engineer_speaking():
+    m = live_model()
+    m.set_engineer_speaking(True)
+    m.apply_guidance(upd(say="first"))
+    assert m.to_view()["say"] == ""
+    m.set_engineer_speaking(False)
+    v = m.to_view()
+    assert v["say"] == "first" and v["next"] == {"kind": "ask", "text": "Get the exact error", "kb": False}
+
+
+def test_only_latest_pending_update_applied():
+    m = live_model()
+    m.set_engineer_speaking(True)
+    m.apply_guidance(upd(say="one"))
+    m.apply_guidance(upd(say="two"))
+    m.set_engineer_speaking(False)
+    assert m.to_view()["say"] == "two"
+
+
+def test_main_view_minimal():
+    m = live_model()
+    m.apply_guidance(upd(alt=["Which version?"], facts=["Outlook 2019"]))
+    v = m.to_view()
+    assert v["say"] and v["next"]["text"] and v["cue"] is None
+    top = {k: val for k, val in v.items() if k != "drawer"}
+    assert "Which version?" not in repr(top) and "Outlook 2019" not in repr(top)
+    assert v["drawer"]["alt"] == ["Which version?"] and v["drawer"]["facts"] == ["Outlook 2019"]
+    m.apply_guidance(upd(cue="Client is frustrated"))
+    assert m.to_view()["cue"] == "Client is frustrated"
+
+
+def test_kb_badge():
+    m = live_model()
+    m.apply_guidance(upd(kb=True))
+    assert m.to_view()["next"]["kb"] is True
+    m.apply_guidance(upd(kb=False))
+    assert m.to_view()["next"]["kb"] is False
+
+
+def test_deep_fills_drawer_troubleshooting():
+    m = live_model()
+    m.apply_deep(DeepReply(hypotheses=[Hypothesis(text="Stale OST cache")],
+                           next_steps=["Rebuild the OST"], ruled_out=["Licence"]))
+    ts = m.to_view()["drawer"]["troubleshooting"]
+    assert ts["likely"] == "Stale OST cache"
+    assert ts["steps"] == ["Rebuild the OST"] and ts["done"] == ["Licence"]
+    assert m.to_view()["say"] == ""
+
+
+def test_paused_status_uses_cue_line():
+    m = live_model()
+    m.apply_guidance(upd(cue="guidance cue"))
+    m.apply_status(GuidanceStatus(True, "Guidance paused"))
+    assert m.to_view()["cue"] == "Guidance paused"
+    m.apply_status(GuidanceStatus(False, ""))
+    assert m.to_view()["cue"] == "guidance cue"
+
+
+def test_changed_flag_for_highlight():
+    m = live_model()
+    assert m.to_view()["changed"] == []
+    m.apply_guidance(upd(say="A", nxt=("ask", "Q1")))
+    assert m.to_view()["changed"] == ["say", "next"]
+    m.apply_guidance(upd(say="B", nxt=("ask", "Q1")))
+    assert m.to_view()["changed"] == ["say"]
+
+
+def test_mark_asked_removes_alt_and_end_call_clears_guidance():
+    m = live_model()
+    m.apply_guidance(upd(alt=["Which version?", "Since when?"]))
+    m.mark_asked("Which version?")
+    assert m.to_view()["drawer"]["alt"] == ["Since when?"]
+    m.end_call()
+    v = m.to_view()
+    assert v["say"] == "" and v["drawer"]["alt"] == [] and v["changed"] == []
+    m.apply_guidance(upd(say="late"))  # late result after the call: ignored
+    assert m.to_view()["say"] == ""
