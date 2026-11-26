@@ -4,6 +4,7 @@ All sources yield speaker-labelled float32 mono 16 kHz frames.
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import wave
@@ -18,6 +19,8 @@ from oncall_copilot.session.models import Speaker
 
 TARGET_RATE = 16000
 REOPEN_DELAY_S = 1.0
+_log = logging.getLogger(__name__)
+_T0 = time.monotonic()  # shared time base for every live capture source
 _PA_LOCK = threading.Lock()  # PortAudio init/terminate is not thread-safe
 
 
@@ -88,7 +91,8 @@ class WasapiCapture:
                  device_name: str | None, frame_ms: int = 30,
                  on_device_change: Callable[[], None] | None = None,
                  opener: Callable[[], tuple[object, int, int]] | None = None,
-                 sleep: Callable[[float], None] = time.sleep):
+                 sleep: Callable[[float], None] = time.sleep,
+                 clock: Callable[[], float] = time.monotonic):
         self.speaker = speaker
         self.kind = kind
         self.device_name = device_name
@@ -96,6 +100,7 @@ class WasapiCapture:
         self.on_device_change = on_device_change
         self._opener = opener or self._open_default
         self._sleep = sleep
+        self._clock = clock
         self._closed = False
         self._stream = None
         self._rate = TARGET_RATE
@@ -154,12 +159,18 @@ class WasapiCapture:
         while self._stream is None and not self._closed:
             try:
                 self._stream, self._rate, self._channels = self._opener()
-            except OSError:
+            except Exception as e:  # never let a bad device lookup escape frames()
+                _log.warning("audio open failed (%s): %r", self.kind, e)
                 self._sleep(REOPEN_DELAY_S)
         return not self._closed
 
     def _data_ready(self, n: int) -> bool:
-        """Wait up to one frame period for n frames; True if available."""
+        """Wait up to one frame period for n frames; True if available.
+
+        Only loopback can starve (no data while output is silent); the mic read
+        blocks normally, so it is never zero-filled."""
+        if self.kind != "loopback":
+            return True
         avail = getattr(self._stream, "get_read_available", None)
         if avail is None:  # test fakes / streams that always block-read
             return True
@@ -182,19 +193,22 @@ class WasapiCapture:
                 # emit silence so the stream keeps its clock and close() works.
                 return np.zeros(n * self._channels, dtype=np.float32)
             raw = self._stream.read(n, exception_on_overflow=False)
-        except OSError:
+        except Exception as e:  # OSError = device gone; anything else is retried too
             if self._closed:
                 return None
+            _log.warning("audio read failed (%s): %r", self.kind, e)
             self._drop_stream()
             if self.on_device_change:
-                self.on_device_change()
+                try:
+                    self.on_device_change()
+                except Exception:
+                    _log.exception("on_device_change callback failed")
             self._sleep(REOPEN_DELAY_S)
             self._ensure_stream()
             return None
         return np.frombuffer(raw, dtype=np.float32)
 
     def frames(self) -> Iterator[AudioFrame]:
-        samples = 0
         self._running = True
         try:
             while not self._closed:
@@ -202,8 +216,7 @@ class WasapiCapture:
                 if chunk is None:
                     continue
                 pcm = to_16k_mono(chunk, self._rate, self._channels)
-                yield AudioFrame(self.speaker, pcm, samples / TARGET_RATE)
-                samples += len(pcm)
+                yield AudioFrame(self.speaker, pcm, self._clock() - _T0)
         finally:
             self._running = False
             self._release()

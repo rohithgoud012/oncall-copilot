@@ -109,3 +109,71 @@ def test_wasapi_retries_when_reopen_fails():
     assert f.speaker == "client"
     assert len(calls) == 2 and sleeps == [1.0]
     cap.close()
+
+
+class StarvedStream:
+    """Reports no data available, like loopback during silence."""
+
+    def __init__(self):
+        self.reads = 0
+
+    def get_read_available(self):
+        return 0
+
+    def read(self, n, exception_on_overflow=False):
+        self.reads += 1
+        raise AssertionError("must not block-read when nothing is available")
+
+    def stop_stream(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def test_loopback_zero_fills_with_wall_clock_t_and_close_responsive():
+    now = [100.0]
+    stream = StarvedStream()
+    cap = WasapiCapture("client", "loopback", None, frame_ms=1,
+                        opener=lambda: (stream, 48000, 2),
+                        clock=lambda: now[0])
+    it = cap.frames()
+    a = next(it)
+    now[0] += 0.5
+    b = next(it)
+    assert not a.pcm.any() and len(a.pcm) == 16
+    assert b.t - a.t == pytest.approx(0.5)
+    assert stream.reads == 0
+    cap.close()
+    assert list(it) == []
+
+
+def test_mic_is_never_zero_filled():
+    class MicStream(StarvedStream):
+        def read(self, n, exception_on_overflow=False):
+            return np.full(n * 2, 0.2, dtype=np.float32).tobytes()
+
+    cap = WasapiCapture("engineer", "mic", None, opener=lambda: (MicStream(), 48000, 2))
+    f = next(cap.frames())
+    assert f.pcm.any()
+    cap.close()
+
+
+def test_frames_survives_non_oserror_and_raising_callback():
+    calls = []
+
+    def opener():
+        calls.append(1)
+        if len(calls) == 1:
+            raise KeyError("defaultInputDevice")
+        return (FakeStream([RuntimeError("boom"), None]) if len(calls) == 2
+                else FakeStream([None])), 48000, 2
+
+    def bad_cb():
+        raise ValueError("cb")
+
+    cap = WasapiCapture("engineer", "mic", None, on_device_change=bad_cb,
+                        opener=opener, sleep=lambda s: None)
+    f = next(cap.frames())
+    assert f.speaker == "engineer" and len(calls) == 3
+    cap.close()
