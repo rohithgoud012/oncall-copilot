@@ -1,0 +1,278 @@
+import json
+import threading
+from pathlib import Path
+
+from oncall_copilot.brain.claude_cli import CallResult
+from oncall_copilot.brain.gates import TurnGate
+from oncall_copilot.brain.health import HealthStatus, Level
+from oncall_copilot.brain.live import PAUSED_MESSAGE, LiveGuide
+from oncall_copilot.config import load_settings
+from oncall_copilot.kb.base import Snippet
+from oncall_copilot.session.models import CaseState, Segment
+
+ROOT = Path(__file__).resolve().parents[2]
+CHG0 = '{"chg":0}'
+
+
+def chg1(**kw):
+    d = {"chg": 1, "say": "Could you share the error text?",
+         "next": {"kind": "ask", "text": "Get the exact error", "src": "general"}}
+    d.update(kw)
+    return json.dumps(d)
+
+
+class FakeLiveSession:
+    def __init__(self, env):
+        self.env = env
+        self.turns = 0
+        self.alive = True
+        self.closed = False
+        self.sent: list[str] = []
+
+    def start(self):
+        pass
+
+    def send(self, text):
+        self.sent.append(text)
+        self.turns += 1
+        self.env.all_sent.append(text)
+        if self.env.gate_event is not None:
+            self.env.entered.set()
+            self.env.gate_event.wait(5)
+        if self.env.fail_next > 0:
+            self.env.fail_next -= 1
+            return CallResult(False, None, "other", "boom")
+        if self.env.fail:
+            return CallResult(False, None, "other", "boom")
+        reply = self.env.replies.pop(0) if self.env.replies else CHG0
+        return CallResult(True, reply, None, None)
+
+    def close(self):
+        self.closed = True
+        self.alive = False
+
+
+class FakeKb:
+    def __init__(self, snips=()):
+        self.snips, self.queries = list(snips), []
+
+    def search(self, query, k=3):
+        self.queries.append(query)
+        return list(self.snips)[:k]
+
+
+class Env:
+    def __init__(self, snips=(), auth=None):
+        self.sessions: list[FakeLiveSession] = []
+        self.all_sent: list[str] = []
+        self.replies: list[str] = []
+        self.fail = False
+        self.fail_next = 0
+        self.gate_event = None
+        self.entered = threading.Event()
+        self.updates, self.statuses, self.results = [], [], []
+        self.deeper = 0
+        self.kb = FakeKb(snips)
+        self.state = CaseState()
+        self.t = 0.0
+        self.guide = LiveGuide(
+            self._factory, TurnGate(), self.kb, self.state, load_settings(ROOT),
+            self.updates.append, self.statuses.append,
+            lambda: setattr(self, "deeper", self.deeper + 1), self.results.append,
+            auth_check=auth)
+
+    def _factory(self):
+        s = FakeLiveSession(self)
+        self.sessions.append(s)
+        return s
+
+    def say(self, text, speaker="client", gap=10.0):
+        """Add a segment, tick well past quiet+gap, and wait for the worker."""
+        self.t += gap
+        self.guide.on_segment(Segment(speaker, self.t - 1, self.t, text))
+        self.guide.tick(self.t + 2, False, False)
+        assert self.guide.wait_idle()
+
+
+LONG = "The checkout page keeps throwing errors since this morning"
+
+
+def test_prewarm_sends_ticket_context_and_expects_chg0():
+    env = Env()
+    assert env.guide.begin("Ticket 42: export fails") is True
+    first = env.sessions[0].sent[0]
+    assert "[TICKET] Ticket 42: export fails" in first
+    assert '{"chg":0}' in first
+    assert env.updates == []
+
+
+def test_prewarm_failure_returns_false_and_pauses():
+    env = Env()
+    env.fail = True
+    assert env.guide.begin("t") is False
+    assert env.statuses[-1].paused is True
+
+
+def test_backchannel_does_not_send():
+    env = Env()
+    env.say("okay")
+    assert env.all_sent == []
+
+
+def test_turn_sends_only_new_segments():
+    env = Env()
+    env.say(LONG + " alpha")
+    env.say("We deployed a new release yesterday evening beta")
+    assert len(env.all_sent) == 2
+    assert "alpha" in env.all_sent[0]
+    assert "alpha" not in env.all_sent[1] and "beta" in env.all_sent[1]
+    assert env.all_sent[1].startswith("C: ")
+
+
+def test_chg0_emits_no_update_but_merges_facts():
+    env = Env()
+    env.replies = ['{"chg":0,"facts":["build 4.2"]}']
+    env.say(LONG)
+    assert env.updates == []
+    assert env.state.facts == ["build 4.2"]
+
+
+def test_update_has_kb_flag_when_src_kb():
+    env = Env()
+    env.replies = [chg1(next={"kind": "do", "text": "Restart the job", "src": "kb:runbook#1"}),
+                   chg1()]
+    env.say(LONG)
+    env.say(LONG + " again and again")
+    assert [u.kb for u in env.updates] == [True, False]
+    assert env.updates[0].say and env.updates[0].next.text == "Restart the job"
+
+
+def test_kb_snippet_not_resent():
+    snip = Snippet("k1", "doc", "sec", "UNIQUE-SNIPPET-BODY " + "x" * 900, 1.0)
+    env = Env(snips=[snip])
+    env.say(LONG)
+    env.say(LONG + " second one")
+    assert "[KB k1]" in env.all_sent[0] and "UNIQUE-SNIPPET-BODY" in env.all_sent[0]
+    assert "[KB k1]" not in env.all_sent[1]
+    assert len(env.all_sent[0]) < 1000  # snippet clipped to 600
+    assert "checkout" in env.kb.queries[0]
+
+
+def test_one_request_in_flight():
+    env = Env()
+    env.gate_event = threading.Event()
+    env.guide.on_segment(Segment("client", 9, 10, LONG))
+    env.guide.tick(20, False, False)
+    assert env.entered.wait(5)
+    env.guide.on_segment(Segment("client", 29, 30, LONG + " more"))
+    env.guide.tick(40, False, False)
+    env.gate_event.set()
+    assert env.guide.wait_idle()
+    assert len(env.all_sent) == 1
+
+
+def test_rotation_after_25_turns_seeds_state():
+    env = Env()
+    env.state.facts.append("customer is on v4")
+    for i in range(26):
+        env.say(f"{LONG} number {i}")
+    assert len(env.sessions) == 2
+    assert env.sessions[0].turns == 25
+    assert env.sessions[1].sent[0].startswith("[RESUME]")
+    assert "customer is on v4" in env.sessions[1].sent[0]
+    assert "number 25" in env.sessions[1].sent[0]
+    assert env.sessions[0].closed
+
+
+def test_long_call_input_bounded():
+    env = Env()
+    for i in range(60):
+        env.say(f"{LONG} number {i} " + "word " * 200)
+    assert len(env.sessions) == 3
+    assert max(len(m) for m in env.all_sent) <= 4000
+
+
+def test_failure_retry_then_respawn_then_pause():
+    env = Env()
+    env.say(LONG)
+    env.fail = True
+    env.say(LONG + " again please")
+    assert len(env.sessions) == 2  # respawned once
+    assert len(env.all_sent) == 1 + 3  # first ok, then try, retry, respawn
+    assert env.statuses[-1].paused is True
+    assert env.statuses[-1].message == PAUSED_MESSAGE
+    env.say(LONG + " third")  # paused: no further sends
+    assert len(env.all_sent) == 4
+
+
+def test_failure_recovers_on_retry():
+    env = Env()
+    env.say(LONG)
+    env.fail_next = 1
+    env.replies = [chg1()]
+    env.say(LONG + " again please")
+    assert len(env.sessions) == 1 and len(env.updates) == 1 and env.statuses == []
+
+
+def test_resume_after_recheck():
+    env = Env(auth=lambda: HealthStatus(Level.GREEN, "ok"))
+    env.fail = True
+    env.say(LONG)
+    assert env.guide.paused
+    assert env.guide.recheck() is False  # still failing
+    env.fail = False
+    assert env.guide.recheck() is True
+    assert env.statuses[-1].paused is False
+    env.say(LONG + " after resume")
+    assert env.all_sent[-1].startswith("C: ")  # normal turn on the new session
+
+
+def test_recheck_blocked_by_red_auth():
+    env = Env(auth=lambda: HealthStatus(Level.RED, "Not signed in"))
+    env.fail = True
+    env.say(LONG)
+    env.fail = False
+    n = len(env.all_sent)
+    assert env.guide.recheck() is False
+    assert len(env.all_sent) == n and env.guide.paused
+
+
+def test_needs_deeper_calls_callback():
+    env = Env()
+    env.replies = ['{"chg":0,"needs_deeper":true}']
+    env.say(LONG)
+    assert env.deeper == 1
+
+
+def test_bad_reply_is_no_change():
+    env = Env()
+    env.replies = ["garbage", '{"chg":1,"say":"cut off']
+    env.say(LONG)
+    env.say(LONG + " and more")
+    assert env.updates == [] and env.statuses == []
+    env.say(LONG + " still going")
+    assert len(env.all_sent) == 3
+
+
+def test_end_drops_late_result():
+    env = Env()
+    env.gate_event = threading.Event()
+    env.replies = [chg1()]
+    env.guide.on_segment(Segment("client", 9, 10, LONG))
+    env.guide.tick(20, False, False)
+    assert env.entered.wait(5)
+    env.guide.end()
+    env.gate_event.set()
+    env.guide._worker.join(5)
+    assert env.updates == [] and env.statuses == []
+    assert env.sessions[0].closed
+    assert env.guide.generation == 1
+
+
+def test_help_now_forces_turn_with_help_marker():
+    env = Env()
+    env.guide.on_segment(Segment("client", 1, 2, "ok"))
+    env.guide.help_now()
+    env.guide.tick(2.1, True, True)
+    assert env.guide.wait_idle()
+    assert "[HELP]" in env.all_sent[0]
