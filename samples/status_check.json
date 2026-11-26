@@ -1,0 +1,102 @@
+[
+  {
+    "t": 0,
+    "speaker": "engineer",
+    "text": "Hi, this is the support engineer, thanks for calling. How can I help today?"
+  },
+  {
+    "t": 5,
+    "speaker": "client",
+    "text": "Hi, I'm just following up on ticket from Monday about the report export that was failing."
+  },
+  {
+    "t": 12,
+    "speaker": "engineer",
+    "text": "Of course, let me pull that ticket up so I can see where we are."
+  },
+  {
+    "t": 18,
+    "speaker": "client",
+    "text": "Sure, take your time."
+  },
+  {
+    "t": 24,
+    "speaker": "engineer",
+    "text": "Okay, I can see it. It was assigned to our data team on Monday afternoon."
+  },
+  {
+    "t": 32,
+    "speaker": "client",
+    "text": "Right, and has anyone actually looked at it yet? My manager keeps asking me for an update."
+  },
+  {
+    "t": 40,
+    "speaker": "engineer",
+    "text": "Yes, there is a note from yesterday saying they reproduced the failure on a large export."
+  },
+  {
+    "t": 50,
+    "speaker": "client",
+    "text": "Okay."
+  },
+  {
+    "t": 53,
+    "speaker": "client",
+    "text": "So do they know what is causing it, or is it still being investigated?"
+  },
+  {
+    "t": 60,
+    "speaker": "engineer",
+    "text": "They suspect a timeout when the export has more than fifty thousand rows, but it is not confirmed."
+  },
+  {
+    "t": 70,
+    "speaker": "client",
+    "text": "That is about the size of ours, so it sounds right. Is there a workaround in the meantime?"
+  },
+  {
+    "t": 79,
+    "speaker": "engineer",
+    "text": "You could split the export by date range, for example one month at a time."
+  },
+  {
+    "t": 88,
+    "speaker": "client",
+    "text": "Yeah."
+  },
+  {
+    "t": 91,
+    "speaker": "client",
+    "text": "Alright, I can do that for now. When do you expect a proper fix?"
+  },
+  {
+    "t": 99,
+    "speaker": "engineer",
+    "text": "I do not have a date yet. I will ask the data team and write the answer into the ticket today."
+  },
+  {
+    "t": 110,
+    "speaker": "client",
+    "text": "That would be great, can you also email me when it is updated?"
+  },
+  {
+    "t": 117,
+    "speaker": "engineer",
+    "text": "Yes, I will send you an email as soon as there is news."
+  },
+  {
+    "t": 124,
+    "speaker": "client",
+    "text": "Perfect, thank you."
+  },
+  {
+    "t": 127,
+    "speaker": "engineer",
+    "text": "You are welcome. Anything else I can help with today?"
+  },
+  {
+    "t": 132,
+    "speaker": "client",
+    "text": "No, that is all, thanks."
+  }
+]

@@ -1,0 +1,102 @@
+[
+  {
+    "t": 0,
+    "speaker": "engineer",
+    "text": "Good afternoon, support engineer speaking, how can I help?"
+  },
+  {
+    "t": 4,
+    "speaker": "client",
+    "text": "I have called three times about the same outage and nobody has fixed it. I want to speak to a manager."
+  },
+  {
+    "t": 14,
+    "speaker": "engineer",
+    "text": "I am sorry you have had to call again. Let me understand what has been happening so I can help."
+  },
+  {
+    "t": 23,
+    "speaker": "client",
+    "text": "Our order system has been down for two days. We are losing sales every hour."
+  },
+  {
+    "t": 31,
+    "speaker": "engineer",
+    "text": "That is serious. Can you tell me when it first stopped working and what you see on screen?"
+  },
+  {
+    "t": 40,
+    "speaker": "client",
+    "text": "Tuesday morning. Customers get a server error when they try to check out."
+  },
+  {
+    "t": 49,
+    "speaker": "engineer",
+    "text": "Thank you."
+  },
+  {
+    "t": 51,
+    "speaker": "client",
+    "text": "And every time I call, I get told someone will call me back, and nobody does."
+  },
+  {
+    "t": 59,
+    "speaker": "engineer",
+    "text": "That is not acceptable, and I will take ownership of this ticket right now."
+  },
+  {
+    "t": 67,
+    "speaker": "client",
+    "text": "Okay."
+  },
+  {
+    "t": 70,
+    "speaker": "client",
+    "text": "What I need is a clear answer on when it will be working, not another apology."
+  },
+  {
+    "t": 78,
+    "speaker": "engineer",
+    "text": "Understood. I cannot give a time yet, but I will escalate this to our senior on-call engineer immediately."
+  },
+  {
+    "t": 88,
+    "speaker": "client",
+    "text": "How long will that take? I need someone senior today, not tomorrow."
+  },
+  {
+    "t": 96,
+    "speaker": "engineer",
+    "text": "I will page them now and stay on the line until I have a name and a time for the first update."
+  },
+  {
+    "t": 106,
+    "speaker": "client",
+    "text": "Fine. And I want it in writing that this is being treated as a priority one."
+  },
+  {
+    "t": 114,
+    "speaker": "engineer",
+    "text": "Yes, I am setting the priority to one and I will email you the confirmation within ten minutes."
+  },
+  {
+    "t": 124,
+    "speaker": "client",
+    "text": "Alright, let me give you my direct number so someone can actually call me."
+  },
+  {
+    "t": 131,
+    "speaker": "engineer",
+    "text": "Please do, I am ready to write it down."
+  },
+  {
+    "t": 139,
+    "speaker": "client",
+    "text": "It is zero one two three, five five five, zero one nine nine."
+  },
+  {
+    "t": 148,
+    "speaker": "engineer",
+    "text": "Thank you. I will update you by email and phone within the hour, even if there is no fix yet."
+  }
+]

@@ -1,0 +1,112 @@
+[
+  {
+    "t": 0,
+    "speaker": "engineer",
+    "text": "Support, this is the engineer speaking. What seems to be the problem?"
+  },
+  {
+    "t": 5,
+    "speaker": "client",
+    "text": "Hi, our desktop sync client stopped syncing this morning and nothing is uploading."
+  },
+  {
+    "t": 13,
+    "speaker": "engineer",
+    "text": "I am sorry about that. Is it affecting just you, or other people in your team as well?"
+  },
+  {
+    "t": 21,
+    "speaker": "client",
+    "text": "I only know about my machine, my colleague next to me seems fine."
+  },
+  {
+    "t": 29,
+    "speaker": "engineer",
+    "text": "Okay. Can you see any error message in the client, maybe in the system tray icon?"
+  },
+  {
+    "t": 37,
+    "speaker": "client",
+    "text": "There is a red icon, and when I hover it says sync paused, error code four zero three."
+  },
+  {
+    "t": 47,
+    "speaker": "engineer",
+    "text": "Got it, thanks."
+  },
+  {
+    "t": 50,
+    "speaker": "client",
+    "text": "Does that mean something about permissions? I changed my password yesterday."
+  },
+  {
+    "t": 58,
+    "speaker": "engineer",
+    "text": "That could well be related. Did you sign back in to the client after changing the password?"
+  },
+  {
+    "t": 67,
+    "speaker": "client",
+    "text": "Um, no. It never asked me to."
+  },
+  {
+    "t": 72,
+    "speaker": "engineer",
+    "text": "Right, can you open the client settings and tell me whether it shows you as signed in?"
+  },
+  {
+    "t": 82,
+    "speaker": "client",
+    "text": "Hold on."
+  },
+  {
+    "t": 86,
+    "speaker": "client",
+    "text": "It says signed in, with my email address, but the status is expired session."
+  },
+  {
+    "t": 96,
+    "speaker": "engineer",
+    "text": "That fits. Please sign out, then sign in again with the new password."
+  },
+  {
+    "t": 104,
+    "speaker": "client",
+    "text": "Okay, doing that now."
+  },
+  {
+    "t": 112,
+    "speaker": "client",
+    "text": "It is asking for a verification code, I am not sure where to find it."
+  },
+  {
+    "t": 120,
+    "speaker": "engineer",
+    "text": "It is sent to your phone as a text message, or you can use the authenticator app if you set that up."
+  },
+  {
+    "t": 130,
+    "speaker": "client",
+    "text": "Found it, entering the code."
+  },
+  {
+    "t": 138,
+    "speaker": "client",
+    "text": "It says syncing now, and the icon is green. Is that it?"
+  },
+  {
+    "t": 146,
+    "speaker": "engineer",
+    "text": "Looks good. Please wait a minute and check that the pending files start uploading."
+  },
+  {
+    "t": 156,
+    "speaker": "client",
+    "text": "Yes, the counter is going down. Thank you, that was quick."
+  },
+  {
+    "t": 163,
+    "speaker": "engineer",
+    "text": "Great. I will note in the ticket that the cause was an expired session after a password change."
+  }
+]

@@ -1,4 +1,4 @@
-"""Entry point: ``oncall-copilot [run|health]``."""
+"""Entry point: ``oncall-copilot [run|health|replay|usage]``."""
 from __future__ import annotations
 
 import argparse
@@ -80,13 +80,52 @@ def cmd_run(root: Path) -> int:
     return 0
 
 
+def cmd_replay(root: Path, inputs: list[str], speed: str, live_model: str | None,
+               out_dir: Path | None) -> int:
+    from oncall_copilot.replay.cli import run_replay
+
+    s = load_settings(root)
+    out_dir = out_dir or Path(s.paths.data_dir) / "replays"
+    try:
+        out = run_replay([Path(i) for i in inputs], s, speed, live_model, out_dir, root=root)
+    except (ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(out)
+    return 0
+
+
+def cmd_usage(root: Path, log: Path | None) -> int:
+    from oncall_copilot.brain.usage import format_report, summarize
+
+    path = log or Path(load_settings(root).paths.data_dir) / "usage.jsonl"
+    stats = summarize(path)
+    print(format_report(stats) if stats else f"No usage recorded in {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="oncall-copilot")
-    p.add_argument("command", nargs="?", default="run", choices=["run", "health"])
+    p.add_argument("command", nargs="?", default="run", choices=["run", "health", "replay", "usage"])
+    p.add_argument("inputs", nargs="*", help="replay: script.json | call-dir | client.wav engineer.wav")
+    p.add_argument("--speed", choices=["fast", "realtime"], default="fast")
+    p.add_argument("--live-model", default=None, help="replay: live model override (haiku|sonnet)")
+    p.add_argument("--out-dir", type=Path, default=None,
+                   help="replay: output folder (default <data_dir>/replays)")
+    p.add_argument("--log", type=Path, default=None,
+                   help="usage: log path (default <data_dir>/usage.jsonl)")
     p.add_argument("--root", type=Path, default=None, help="folder containing config/")
     args = p.parse_args(argv)
     root = (args.root or _default_root()).resolve()
-    return cmd_health(root) if args.command == "health" else cmd_run(root)
+    if args.command == "health":
+        return cmd_health(root)
+    if args.command == "replay":
+        if not args.inputs:
+            p.error("replay needs a script.json, a call folder, or client.wav engineer.wav")
+        return cmd_replay(root, args.inputs, args.speed, args.live_model, args.out_dir)
+    if args.command == "usage":
+        return cmd_usage(root, args.log)
+    return cmd_run(root)
 
 
 if __name__ == "__main__":
