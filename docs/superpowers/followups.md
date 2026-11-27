@@ -1,0 +1,64 @@
+# Follow-ups from the skeleton build
+
+Deferred minor findings from per-task and final reviews (the final review triaged these as safe to defer). Parked: possible silent client channel when the default playback device switches mid-call without a read error (needs real-hardware check).
+
+- Task 3: minor (deferred): private cross-class access (_popen_kwargs, cli[0], test reads s._proc)
+- Task 3: minor (deferred): close() doesn't close stdout/stderr pipes or join reader threads
+- Task 3: minor (deferred): LiveSession not thread-safe for concurrent send/close (relevant to Task 13/17 End-call)
+- Task 3: minor (deferred): live latency test asserts cold first turn < 3000 ms (flaky margin)
+- Task 4: minor (deferred): health.py:57 lowercase "not found" match too broad (could mislabel "model not found" as CLI missing)
+- Task 4: minor (deferred): status_from_result `retried` never passed by report(); AMBER-on-retry untested — wire in Task 13/17 if retry info available
+- Task 4: minor (deferred): on_change called outside lock (possible out-of-order status)
+- Task 4: minor (deferred): idle tick also runs --version (free, but more than "auth status only")
+- Task 4: minor (deferred): Ruling J fallback untested
+- Task 5: minor (deferred): load() raises on torn last JSONL line after crash
+- Task 5: minor (deferred): state.json/meta.json not written atomically (temp + os.replace)
+- Task 5: minor (deferred): _connect return annotation wrong
+- Task 5: minor (deferred): DB/meta ended_at could diverge if they disagree (COALESCE vs meta value)
+- Task 6: minor (deferred): _drop_stream close calls outside _PA_LOCK (concurrent unplug recovery)
+- Task 6: minor (deferred): per-chunk soxr.resample edge artifacts; use soxr.ResampleStream
+- Task 6: minor (deferred): device_name match doesn't filter to WASAPI host API
+- Task 6: minor (deferred): abandoned frames() generator keeps device; smoke script exits without joining threads
+- Task 6: minor (deferred): WAV resample/stereo/realtime and _pick_device untested
+- Task 6: minor (deferred): AudioFrame.t comment stale; live sources share _T0 base but WavFileSource uses per-source relative time
+- Task 7: minor (deferred): is_echo flags two empty texts as echo (ratio 1.0)
+- Task 7: minor (deferred): Silero recurrent state never reset between utterances
+- Task 7: minor (deferred): detector flag lags up to ~32 ms (doc note)
+- Task 7: minor (deferred): missing tests (start after 15 s cut, speaker propagation, nonzero t base, idle flush, echo threshold/overlap boundaries)
+- Task 7: minor (deferred): SILERO_VAD_LICENSE missing trailing newline
+- Task 8: minor (deferred): unbounded transcription queue (backlog at ~1x realtime STT); log depth / merge
+- Task 8: minor (deferred): openvino_whisper import order; str(result) fallback should return ""
+- Task 8: minor (deferred): optimum-cli subprocess has no timeout
+- Task 8: minor (deferred): opt_out_of_telemetry swallows exceptions silently
+- Task 8: minor (deferred): ensure_whisper_model not wired (Task 19)
+- Task 9: minor (deferred): "no redraw while engineer speaking" not yet enforced (Task 15 owns)
+- Task 9: minor (deferred): app.js api() undefined before pywebviewready
+- Task 9: minor (deferred): chdir before resolving relative data_dir
+- Task 9: minor (deferred): __main__ imports private _preload_system_vc_runtime
+- Task 9: minor (deferred): LOADING_SPEECH cue set outside lock — stale cue possible if end_call races
+- Task 10: minor (deferred): ASCII-only normalization in gates (accented words split; non-Latin → backchannel); fullwidth ?
+- Task 10: minor (deferred): mark_fired clears arming — caller must mark at decision time (carry to Task 13)
+- Task 10: minor (deferred): test gaps (engineer segs ignored, backchannel after substantive, phrases/min_words override)
+- Task 11: minor (deferred): extractor gives up after an unbalanced '{' in preamble (safe: no-change)
+- Task 11: minor (deferred): NextAction.src "kb:" not checked against ids actually sent
+- Task 11: minor (deferred): merge_deep drops next_steps; ruled_out stored as facts
+- Task 12: minor (deferred): unreadable KB files skipped silently (no log); stem-only ids collide across subfolders; default min_score filtering untested; min_score=1.0 may filter everything on tiny KBs (recheck with real KB)
+- Task 13: minor (deferred): tick() check-and-set not atomic — single-caller contract (Task 15 tick loop must be the only caller)
+- Task 13: minor (deferred): begin()/recheck() after end() can block forever (use a fresh LiveGuide per call)
+- Task 13: minor (deferred): pending lines unbounded during long pause (clipped in body)
+- Task 13: minor (deferred): usage-limit failures still retried/respawned
+- Task 14: minor (deferred): _run has no except — unexpected exceptions unlogged in daemon thread
+- Task 15: minor (deferred): `changed` list persists across non-guidance renders (JS guards)
+- Task 15: minor (deferred): app imports private capture._T0
+- Task 15: minor (deferred): lastSay/lastNext not reset between calls (no flash on identical first line)
+- Task 15: minor (deferred): Think deeper gives no feedback on cooldown
+- Task 15: minor (deferred): fixed sleep(0.4) in test_app_guidance; no chg:0 view test
+- Task 15: minor (deferred): slow evaluate_js under _state_lock can stall merges (bounded); concurrency test not a deterministic RED
+- Task 16: minor (deferred): generate uses retries=0 (one transient failure → pending); retry_pending aborts on a corrupt pending call load
+- Task 17: minor (deferred): test_start_blocked_until_startup_health_done only checks status level (block is JS-side)
+- Task 17: minor (deferred): quiet cue can fire 45 s into a call where nobody spoke (per spec)
+- Task 17: minor (deferred): report outcomes not fed to HealthMonitor
+- Task 18: minor (deferred): replay duplicates App wiring (drift risk) — refactor candidate; auth_check/on_result omitted in replay
+- Task 18: minor (deferred): no tests for WAV path, deep timeline line, usage subcommand, no-sleep fast mode; speed not validated in run_replay
+- Task 18: minor (deferred): load_script accepts inf/huge t (replay would spin); replay.cli imports stt at module level (VC-runtime preload ordering risk)
+- Task 19: minor (deferred): resource_root switches wholesale to exe dir if config/settings.yaml present (no per-folder fallback); spec silently skips packages failing collection; duplicated VC preload in packaging/entry.py; fallback test depends on faster_whisper installed; silent when download fails and faster_whisper absent; console=True window
