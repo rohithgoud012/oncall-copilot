@@ -13,6 +13,7 @@ from oncall_copilot.session.models import Segment
 
 Mode = Literal["idle", "live", "post_call"]
 WRITING_REPORT = "Writing report..."
+NOTICE_S = 5.0  # a transient notice (e.g. "Audio device changed") shows this long
 
 
 def _empty_post() -> dict:
@@ -36,6 +37,8 @@ class PanelModel:
         self._health: HealthStatus | None = None
         self._started: float | None = None
         self._cue: str | None = None
+        self._notice: str | None = None
+        self._notice_until = 0.0
         self._drawer_open = False
         self._transcript_only = False
         self._transcript: list[dict] = []
@@ -74,7 +77,7 @@ class PanelModel:
             self._started = self._clock()
             self._transcript_only = self._health is not None and self._health.level is Level.RED
             self._transcript = []
-            self._cue = None
+            self._cue = self._notice = None
             self._drawer_open = False
             self.engineer_speaking = False
             self._post = _empty_post()
@@ -88,7 +91,7 @@ class PanelModel:
             self._started = None
             self._transcript_only = False
             self._transcript = []
-            self._cue = None
+            self._cue = self._notice = None
             self._drawer_open = False
             self.engineer_speaking = False
             self._post = {**_empty_post(), "summary": WRITING_REPORT}
@@ -121,7 +124,7 @@ class PanelModel:
             self._started = None
             self._transcript_only = False
             self._transcript = []
-            self._cue = None
+            self._cue = self._notice = None
             self._drawer_open = False
             self.engineer_speaking = False
             self._reset_guidance()
@@ -207,6 +210,16 @@ class PanelModel:
             self._cue = text
         self._changed()
 
+    def set_notice(self, text: str, ttl_s: float = NOTICE_S) -> None:
+        """A transient cue: shown for `ttl_s`, then the regular cue line comes back."""
+        with self._lock:
+            self._notice = text
+            self._notice_until = self._clock() + ttl_s
+        t = threading.Timer(ttl_s + 0.05, self._changed)  # re-render once it has expired
+        t.daemon = True
+        t.start()
+        self._changed()
+
     def toggle_drawer(self) -> None:
         with self._lock:
             self._drawer_open = not self._drawer_open
@@ -220,6 +233,7 @@ class PanelModel:
             else:
                 status = {"level": h.level.value,
                           "text": "" if h.level is Level.GREEN else h.message}
+            notice = self._notice if self._clock() < self._notice_until else None
             timer = 0
             if self.mode == "live" and self._started is not None:
                 timer = int(self._clock() - self._started)
@@ -229,7 +243,7 @@ class PanelModel:
                 "timer_s": timer,
                 "say": self._say,
                 "next": dict(self._next),
-                "cue": self._status_cue or self._cue or self._guidance_cue,
+                "cue": self._status_cue or notice or self._cue or self._guidance_cue,
                 "changed": list(self._changed_fields),
                 "drawer_open": self._drawer_open,
                 "drawer": {

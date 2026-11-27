@@ -529,3 +529,16 @@ def test_late_segment_from_ended_call_never_reaches_next_call(tmp_path):
     assert app.model.to_view()["drawer"]["transcript"] == before
     assert first.segments[-1].text == "late words"  # still kept in its own call's transcript
     app.end_call()
+
+
+def test_device_change_notice_is_transient(tmp_path):
+    app = make_app(tmp_path, False)
+    now = [0.0]
+    app.model._clock = lambda: now[0]
+    app.startup().join(5)
+    app.start_call("")
+    app._pipeline._on_notice("Audio device changed")  # what the capture thread calls
+    assert app.model.to_view()["cue"] == "Audio device changed"
+    now[0] += 6
+    assert app.model.to_view()["cue"] is None
+    app.end_call()

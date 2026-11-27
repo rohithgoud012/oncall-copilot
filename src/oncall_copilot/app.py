@@ -282,7 +282,7 @@ class App:
                     sources, self._detector_factory, transcriber, self._vocab,
                     on_segment=lambda seg: self._on_segment(cs, seg),
                     on_speaking=self._on_speaking,
-                    on_notice=self.model.set_cue,
+                    on_notice=self.model.set_notice,
                     silence_ms=self.settings.vad.silence_ms,
                     max_utterance_ms=self.settings.vad.max_utterance_ms,
                 )
@@ -302,7 +302,7 @@ class App:
 
     def _make_sources(self, cs: CallSession) -> list[AudioSource]:
         def notice() -> None:
-            self.model.set_cue(DEVICE_NOTICE)
+            self.model.set_notice(DEVICE_NOTICE)
 
         if self._sources_factory is not None:
             sources = self._sources_factory(self.settings)

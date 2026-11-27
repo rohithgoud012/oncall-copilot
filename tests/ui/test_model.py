@@ -194,3 +194,29 @@ def test_post_call_view_lifecycle():
     assert m.to_view()["post"]["report_pending"] is True
     m.end_call()
     assert m.to_view()["mode"] == "idle" and m.to_view()["post"]["email"] == ""
+
+
+def test_device_notice_clears_itself_and_guidance_cue_returns():
+    import threading
+    now = [100.0]
+    m = PanelModel(clock=lambda: now[0])
+    m.start_call()
+    m.apply_guidance(upd(cue="Client is frustrated"))
+    rendered = threading.Event()
+    m.set_notice("Audio device changed", ttl_s=0.1)
+    m.subscribe(rendered.set)
+    assert m.to_view()["cue"] == "Audio device changed"
+    now[0] += 0.2
+    assert m.to_view()["cue"] == "Client is frustrated"  # not stuck for the rest of the call
+    assert rendered.wait(2)  # a re-render is pushed when the notice expires
+
+
+def test_notice_default_lifetime_is_short():
+    now = [0.0]
+    m = PanelModel(clock=lambda: now[0])
+    m.start_call()
+    m.set_notice("Audio device changed")
+    now[0] = 4.0
+    assert m.to_view()["cue"] == "Audio device changed"
+    now[0] = 6.0
+    assert m.to_view()["cue"] is None
