@@ -512,3 +512,20 @@ def test_startup_retry_skipped_when_nothing_queued_or_not_green(tmp_path):
     app2.startup().join(5)
     time.sleep(0.3)
     assert env2.report_prompts == [] and app2.store.pending_reports() != []
+
+
+def test_late_segment_from_ended_call_never_reaches_next_call(tmp_path):
+    from oncall_copilot.session.models import Segment
+    app = make_app(tmp_path, False)
+    app.startup().join(5)
+    app.start_call("a")
+    app.wait_until_done(20)
+    first = app._cs
+    app.end_call()
+    app.start_call("b")
+    app.wait_until_done(20)
+    before = app.model.to_view()["drawer"]["transcript"]
+    app._on_segment(first, Segment("client", 9.0, 10.0, "late words"))  # worker outlived stop()
+    assert app.model.to_view()["drawer"]["transcript"] == before
+    assert first.segments[-1].text == "late words"  # still kept in its own call's transcript
+    app.end_call()

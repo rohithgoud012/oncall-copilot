@@ -325,10 +325,12 @@ class App:
         return sources
 
     def _on_segment(self, cs: CallSession, seg: Segment) -> None:
-        self.store.append_segment(cs, seg)
+        self.store.append_segment(cs, seg)  # always kept in its own call's transcript
+        if self._cs is not cs:
+            return  # call ended: the panel (maybe a newer call) and guide never see it
         self.model.add_segment(seg)
         guide = self._guide
-        if guide is not None and self._cs is cs:
+        if guide is not None:
             guide.on_segment(seg)
 
     def _on_speaking(self, speaker: Speaker, flag: bool) -> None:
