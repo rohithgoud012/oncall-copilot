@@ -5,6 +5,7 @@ import json
 import os
 import re
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,11 @@ ISOLATION_FLAGS = (
     "--disable-slash-commands",
     "--no-session-persistence",
 )
+
+# Error-text sentinels for a CLI that cannot be run (health.py matches these exactly).
+CLI_MISSING = "Claude CLI not found"
+CLI_SHIM = "Claude CLI found as an npm shim"
+_SHIM_SUFFIXES = (".cmd", ".bat")
 
 _LIMIT = re.compile(r"usage limit|limit reached|rate limit|5-hour|weekly limit", re.I)
 _AUTH = re.compile(r"not logged in|/login|authentication|401|oauth|invalid api key", re.I)
@@ -91,6 +97,26 @@ class ClaudeCli:
         self.log = log
         self.cwd = cwd
 
+    def executable(self) -> str | None:
+        """Full path of the CLI binary. Popen does not apply PATHEXT, shutil.which does."""
+        return shutil.which(self.cli[0])
+
+    def is_npm_shim(self) -> bool:
+        """A `claude.cmd`/`.bat` shim (npm install). It is never run: going through cmd.exe
+        would mangle the `""` and MCP-JSON arguments. The native claude.exe is required."""
+        exe = self.executable()
+        return exe is not None and Path(exe).suffix.lower() in _SHIM_SUFFIXES
+
+    def command(self) -> list[str]:
+        """The configured command with its first element resolved (list form, no shell)."""
+        return [self.executable() or self.cli[0], *self.cli[1:]]
+
+    def unrunnable_error(self) -> str | None:
+        """Error text when the CLI cannot be launched safely, else None."""
+        if self.is_npm_shim():
+            return f"{CLI_SHIM}: {self.executable()!r}"
+        return None
+
     def child_env(self) -> dict[str, str]:
         env = os.environ.copy()
         for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
@@ -107,7 +133,7 @@ class ClaudeCli:
                   stream: bool = False) -> list[str]:
         fmt = (["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
                if stream else ["--output-format", "json"])
-        args = [*self.cli, "-p", *fmt, "--model", model, *ISOLATION_FLAGS,
+        args = [*self.command(), "-p", *fmt, "--model", model, *ISOLATION_FLAGS,
                 "--system-prompt-file", str(system_file)]
         if effort:
             args += ["--effort", effort]
@@ -134,6 +160,9 @@ class ClaudeCli:
         def wall() -> int:
             return int((time.monotonic() - t0) * 1000)
 
+        bad = self.unrunnable_error()
+        if bad:
+            return CallResult(False, None, "other", bad, Usage(wall_ms=wall()))
         tmp_sys = None
         try:
             tmp_sys = self.write_system_file(system)
@@ -141,7 +170,7 @@ class ClaudeCli:
             try:
                 proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, **self._popen_kwargs())
             except FileNotFoundError:
-                return CallResult(False, None, "other", f"Claude CLI not found: {self.cli[0]!r}",
+                return CallResult(False, None, "other", f"{CLI_MISSING}: {self.cli[0]!r}",
                                   Usage(wall_ms=wall()))
             try:
                 out, err = proc.communicate(prompt.encode("utf-8"), timeout=stage.timeout_s)
@@ -195,13 +224,16 @@ class ClaudeCli:
             r = self._attempt(prompt, system, stage)
             self.log.record(purpose, stage.model, r, attempt)
             # auth/limit won't fix themselves on retry; a missing binary neither.
-            if r.ok or r.error_kind in ("auth", "limit") or "not found" in (r.error_text or ""):
+            if (r.ok or r.error_kind in ("auth", "limit")
+                    or (r.error_text or "").startswith((CLI_MISSING, CLI_SHIM))):
                 break
         return r
 
     def _run_quick(self, *args: str) -> str | None:
+        if self.unrunnable_error():
+            return None
         try:
-            p = subprocess.run([*self.cli, *args], capture_output=True, encoding="utf-8",
+            p = subprocess.run([*self.command(), *args], capture_output=True, encoding="utf-8",
                                errors="replace", timeout=20, cwd=self.neutral_cwd(),
                                env=self.child_env())
         except (OSError, subprocess.TimeoutExpired):
@@ -243,6 +275,11 @@ class LiveSession:
     def start(self) -> None:
         if self._proc is not None or self._closed:
             return
+        bad = self.cli.unrunnable_error()
+        if bad:
+            self._eof = True
+            self._stderr.append(bad)
+            return
         self._sys_file = self.cli.write_system_file(self.system)
         cmd = self.cli.base_args(self.stage.model, self.stage.effort, Path(self._sys_file), stream=True)
         try:
@@ -250,7 +287,7 @@ class LiveSession:
         except FileNotFoundError:
             self._cleanup_file()
             self._eof = True
-            self._stderr.append(f"Claude CLI not found: {self.cli.cli[0]!r}")
+            self._stderr.append(f"{CLI_MISSING}: {self.cli.cli[0]!r}")
             return
         threading.Thread(target=self._read_stdout, args=(self._proc,), daemon=True).start()
         threading.Thread(target=self._read_stderr, args=(self._proc,), daemon=True).start()

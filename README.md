@@ -9,8 +9,12 @@ Prerequisite: the Claude Code CLI, installed and signed in on your subscription 
 
     claude auth login
 
-If `claude` is not on PATH the panel shows a red "Claude CLI not found" message with the fix;
-the app still opens and transcript-only calls work.
+Use the native Claude Code installer (it puts `claude.exe` on PATH). The npm package installs a
+`claude.cmd` shim, which the app will not run (cmd.exe mangles the empty-string and JSON
+arguments the isolation flags need); with only the shim on PATH the panel shows a red
+"Claude CLI found as an npm shim" message. If `claude` is not on PATH the panel shows a red
+"Claude CLI not found" message with the fix; either way the app still opens and transcript-only
+calls work.
 
 From source:
 

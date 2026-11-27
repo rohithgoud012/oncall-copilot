@@ -7,7 +7,7 @@ from enum import Enum
 from typing import Callable
 
 from ..config import Settings
-from .claude_cli import CallResult, ClaudeCli
+from .claude_cli import CLI_MISSING, CLI_SHIM, CallResult, ClaudeCli
 
 
 class Level(Enum):
@@ -23,8 +23,9 @@ class HealthStatus:
     fix: str | None = None
 
 
-_MISSING = HealthStatus(Level.RED, "Claude CLI not found",
+_MISSING = HealthStatus(Level.RED, CLI_MISSING,
                         "Install Claude Code, then run `claude auth login`")
+_SHIM = HealthStatus(Level.RED, CLI_SHIM, "Install the native Claude Code build (claude.exe)")
 _LOGGED_OUT = HealthStatus(Level.RED, "Not signed in to Claude", "Run `claude auth login`")
 _NOT_SUBSCRIPTION = HealthStatus(Level.RED, "Claude is not using a subscription login",
                                  "Run `claude auth login` with your Claude account")
@@ -37,7 +38,10 @@ _OK = HealthStatus(Level.GREEN, "Connected", None)
 def status_from_result(r: CallResult, slow_ms: int = 4000, retried: bool = False) -> HealthStatus:
     if r.ok:
         return _SLOW if (retried or r.usage.wall_ms > slow_ms) else _OK
-    if "not found" in (r.error_text or "").lower():
+    err = r.error_text or ""
+    if err.startswith(CLI_SHIM):
+        return _SHIM
+    if err.startswith(CLI_MISSING):
         return _MISSING
     if r.error_kind == "limit":
         return _LIMIT
@@ -50,6 +54,8 @@ def status_from_result(r: CallResult, slow_ms: int = 4000, retried: bool = False
 
 def check_auth_only(cli: ClaudeCli) -> HealthStatus:
     """Zero-token check: `claude auth status` never calls the model."""
+    if cli.is_npm_shim():
+        return _SHIM
     if cli.version() is None:
         return _MISSING
     st = cli.auth_status()

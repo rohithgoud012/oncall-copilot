@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pytest
@@ -128,3 +129,33 @@ def test_real_cli_ping(tmp_path):
         "Reply with exactly: OK", system="Reply tersely.",
         stage=StageCfg("haiku", "low", 60), purpose="ping")
     assert r.ok and "OK" in r.text
+
+
+def _npm_shim_on_path(tmp_path, monkeypatch):
+    """A `claude.cmd` like the npm package installs; running it would create `ran.txt`."""
+    d = tmp_path / "npm"
+    d.mkdir()
+    marker = tmp_path / "ran.txt"
+    (d / "claude.cmd").write_text(f'@echo off\r\necho ran> "{marker}"\r\n', encoding="utf-8")
+    monkeypatch.setenv("PATH", str(d))
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    return marker
+
+
+def test_npm_shim_detected_and_never_run(tmp_path, monkeypatch, usage_path):
+    marker = _npm_shim_on_path(tmp_path, monkeypatch)
+    cli = ClaudeCli(["claude"], UsageLog(usage_path))
+    assert cli.is_npm_shim()
+    r = cli.one_shot("x", system="S", stage=LIVE, purpose="t")
+    assert not r.ok and r.error_text.startswith("Claude CLI found as an npm shim")
+    assert cli.version() is None and cli.auth_status() is None
+    assert not marker.exists()  # never routed through cmd.exe
+
+
+def test_command_uses_resolved_executable(monkeypatch, usage_path):
+    exe = Path(sys.executable)
+    monkeypatch.setenv("PATH", str(exe.parent))
+    cli = ClaudeCli([exe.stem, "-I"], UsageLog(usage_path))
+    cmd = cli.base_args("haiku", None, Path("s.md"))
+    assert Path(cmd[0]).resolve() == exe.resolve() and cmd[1] == "-I"
+    assert not cli.is_npm_shim()

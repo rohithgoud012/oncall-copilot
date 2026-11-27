@@ -94,3 +94,18 @@ def test_report_notifies_on_change_only(make_cli):
     mon.report(bad)
     assert [x.level for x in seen] == [Level.GREEN, Level.RED]
 
+
+def test_npm_shim_health_message(tmp_path, monkeypatch, usage_path):
+    from .test_claude_cli import _npm_shim_on_path
+    _npm_shim_on_path(tmp_path, monkeypatch)
+    st = check_startup(ClaudeCli(["claude"], UsageLog(usage_path)), load_settings(ROOT))
+    assert (st.level, st.message, st.fix) == (
+        Level.RED, "Claude CLI found as an npm shim",
+        "Install the native Claude Code build (claude.exe)")
+
+
+def test_model_not_found_is_not_cli_missing():
+    r = CallResult(False, None, "other", "model not found: claude-haiku-9", Usage())
+    assert status_from_result(r).message == "Claude is not responding"
+    missing = CallResult(False, None, "other", "Claude CLI not found: 'claude'", Usage())
+    assert status_from_result(missing).message == "Claude CLI not found"
