@@ -64,3 +64,16 @@ def test_force_bypasses_and_is_consumed_by_fire():
     assert gate.ready(now=100.6, engineer_speaking=True, client_speaking=True) is True
     gate.mark_fired(100.6)
     assert gate.ready(now=200.0, engineer_speaking=False, client_speaking=False) is False
+
+
+def test_gate_uses_configured_phrases_and_min_words():
+    from types import SimpleNamespace
+    from oncall_copilot.brain.gates import gate_from_settings
+
+    g = SimpleNamespace(min_gap_s=6.0, quiet_s=1.0, min_words=2,
+                        backchannels=["roger that, will do"])
+    gate = gate_from_settings(g)
+    gate.note_client_segment(_client("Roger that, will do", end=10.0))
+    assert gate.ready(now=12.0, engineer_speaking=False, client_speaking=False) is False
+    gate.note_client_segment(_client("sync broke", end=10.0))  # 2 words >= min_words 2
+    assert gate.ready(now=12.0, engineer_speaking=False, client_speaking=False) is True

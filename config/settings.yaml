@@ -25,7 +25,7 @@ gates:
   quiet_s: 1.0
   rotation_turns: 25
   deep_cooldown_s: 60
-  backchannels: ["yeah", "yes", "ok", "okay", "right", "sure", "uh-huh", "mm-hmm", "mhm", "got it", "thanks", "thank you"]
+  backchannels: ["ok", "okay", "yeah", "yes", "sure", "mm-hmm", "mhm", "uh-huh", "right", "thanks", "thank you", "one sec", "hold on", "got it"]
 timers:
   idle_auth_check_s: 600
   offline_recheck_s: 30
@@ -33,6 +33,6 @@ timers:
 ui:
   width: 380
   always_on_top: true
-  hotkey: ctrl+alt+space
+  hotkey: ctrl+shift+space
 paths:
   data_dir: null          # null = %APPDATA%/OnCallCopilot

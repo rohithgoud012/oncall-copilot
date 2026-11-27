@@ -59,7 +59,7 @@ def cmd_run(root: Path) -> int:
     api = PanelApi(app.start_call, app.end_call, app.model.toggle_drawer,
                    app.help_now, app.think_deeper, app.mark_asked, app.copy,
                    app.open_call_folder, app.generate_report, app.dismiss_post_call)
-    register_hotkey(app.help_now)
+    register_hotkey(app.help_now, s.ui.hotkey)
     bridge = Bridge(app.model, api, width=s.ui.width, always_on_top=s.ui.always_on_top)
     _log.info("opening panel")
     try:

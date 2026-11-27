@@ -17,7 +17,7 @@ from typing import Literal
 
 from oncall_copilot.brain.claude_cli import ClaudeCli, LiveSession
 from oncall_copilot.brain.deep import DeepAnalyzer
-from oncall_copilot.brain.gates import TurnGate
+from oncall_copilot.brain.gates import gate_from_settings
 from oncall_copilot.brain.live import GuidanceStatus, GuidanceUpdate, LiveGuide
 from oncall_copilot.brain.prompts import build_live_system, build_report_system
 from oncall_copilot.brain.report import ReportGenerator, render_markdown
@@ -114,7 +114,7 @@ class _Replayer:
         live_system = build_live_system(root)
         self.guide = LiveGuide(
             lambda: LiveSession(cli, system=live_system, stage=s.claude.stages["live"]),
-            TurnGate(s.gates.min_gap_s, s.gates.quiet_s), self.kb, self.cs.state, s,
+            gate_from_settings(s.gates), self.kb, self.cs.state, s,
             on_update=self._on_update, on_status=self._on_status,
             on_needs_deeper=self._request_deep, on_result=lambda _r: None,
             state_lock=self.state_lock)

@@ -66,3 +66,17 @@ def test_unknown_stage_field_rejected(tmp_path):
     _copy_with(tmp_path, lambda d: d["claude"]["stages"]["live"].update(bogus=1))
     with pytest.raises(ValidationError):
         load_settings(tmp_path)
+
+
+def test_gate_and_hotkey_defaults_match_spec():
+    from oncall_copilot.brain.gates import DEFAULT_BACKCHANNEL
+    from oncall_copilot.config import Settings
+
+    s = load_settings(PROJECT_ROOT)
+    assert s.ui.hotkey == "ctrl+shift+space"
+    assert s.gates.backchannels == list(DEFAULT_BACKCHANNEL)
+    bare = Settings.model_validate({"claude": {"stages": {
+        k: {"model": "haiku", "effort": "low", "timeout_s": 1}
+        for k in ("live", "deep", "report", "ping")}}})
+    assert bare.ui.hotkey == "ctrl+shift+space"
+    assert bare.gates.backchannels == list(DEFAULT_BACKCHANNEL)

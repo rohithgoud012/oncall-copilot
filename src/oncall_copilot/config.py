@@ -9,6 +9,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.dataclasses import dataclass
 
+from oncall_copilot.brain.gates import DEFAULT_BACKCHANNEL
+
 
 def resource_root() -> Path:
     """Folder holding config/, prompts/, playbooks/, knowledge/ and samples/.
@@ -88,7 +90,7 @@ class GatesCfg(_Strict):
     quiet_s: float = 1.0
     rotation_turns: int = 25
     deep_cooldown_s: float = 60
-    backchannels: list[str] = Field(default_factory=list)
+    backchannels: list[str] = Field(default_factory=lambda: list(DEFAULT_BACKCHANNEL))
 
 
 class TimersCfg(_Strict):
@@ -100,7 +102,7 @@ class TimersCfg(_Strict):
 class UiCfg(_Strict):
     width: int = 380
     always_on_top: bool = True
-    hotkey: str = "ctrl+alt+space"
+    hotkey: str = "ctrl+shift+space"
 
 
 class PathsCfg(_Strict):

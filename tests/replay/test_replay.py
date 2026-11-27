@@ -162,3 +162,17 @@ def test_wav_replay_passes_vocabulary_hint(settings, tmp_path, monkeypatch):
     tr.hints.clear()
     rcli.run_replay([client, eng], settings, "fast", None, tmp_path / "out", root=ROOT)
     assert tr.hints and all(h == rcli.load_vocabulary(ROOT) for h in tr.hints)
+
+
+def test_replay_gate_uses_settings(settings, tmp_path):
+    from oncall_copilot.replay.cli import _Replayer
+    from oncall_copilot.brain.claude_cli import ClaudeCli
+    from oncall_copilot.brain.usage import UsageLog
+    settings.gates.min_words = 3
+    settings.gates.backchannels = ["roger that"]
+    rp = _Replayer(settings, ROOT, ClaudeCli(settings.claude.cli, UsageLog(tmp_path / "u.jsonl")),
+                   "fast")
+    try:
+        assert rp.guide._gate._min_words == 3 and rp.guide._gate._phrases == ("roger that",)
+    finally:
+        rp.guide.end()

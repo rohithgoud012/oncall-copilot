@@ -164,6 +164,48 @@ def test_hotkey_registration_failure_is_survivable():
     seen = []
     assert register_hotkey(lambda: None, add_hotkey=lambda keys, cb: seen.append(keys)) is True
     assert seen == ["ctrl+shift+space"]
+    # the settings value is what gets bound
+    assert register_hotkey(lambda: None, "ctrl+alt+h",
+                           add_hotkey=lambda keys, cb: seen.append(keys)) is True
+    assert seen[-1] == "ctrl+alt+h"
+
+
+def test_main_binds_hotkey_from_settings(monkeypatch, tmp_path):
+    import oncall_copilot.__main__ as entry
+    import oncall_copilot.app as app_mod
+    import oncall_copilot.ui.bridge as bridge_mod
+
+    bound = []
+    monkeypatch.setattr(app_mod, "register_hotkey", lambda cb, keys: bound.append(keys))
+
+    class NoWindow:
+        def __init__(self, *a, **k):
+            pass
+
+        def run(self, **k):
+            pass
+
+    monkeypatch.setattr(bridge_mod, "Bridge", NoWindow)
+    monkeypatch.setattr(entry.os, "chdir", lambda _p: None)
+    s = load_settings(ROOT)
+    s.ui.hotkey = "ctrl+alt+h"
+    s.paths.data_dir = tmp_path
+    monkeypatch.setattr(entry, "load_settings", lambda _r: s)
+    monkeypatch.setattr(entry, "_setup_logging", lambda _d: None)
+    entry.cmd_run(ROOT)
+    assert bound == ["ctrl+alt+h"]
+
+
+def test_settings_gate_values_reach_live_gate(tmp_path):
+    env = Env()
+    app = make_app(tmp_path, env)
+    app.settings.gates.min_words = 2
+    app.settings.gates.backchannels = ["roger that"]
+    start(app)
+    assert wait_for(lambda: app._guide is not None)
+    gate = app._guide._gate
+    assert gate._min_words == 2 and gate._phrases == ("roger that",)
+    app.end_call()
 
 
 def test_state_mutations_serialized_under_app_lock(tmp_path):

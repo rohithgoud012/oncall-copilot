@@ -19,7 +19,7 @@ from oncall_copilot.audio.pipeline import DEVICE_NOTICE, TranscriptPipeline
 from oncall_copilot.audio.vad import SileroDetector
 from oncall_copilot.brain.claude_cli import CallResult, ClaudeCli, LiveSession
 from oncall_copilot.brain.deep import DeepAnalyzer
-from oncall_copilot.brain.gates import TurnGate
+from oncall_copilot.brain.gates import gate_from_settings
 from oncall_copilot.brain.health import (HealthMonitor, HealthStatus, Level, check_auth_only,
                                          check_startup)
 from oncall_copilot.brain.live import GuidanceStatus, GuidanceUpdate, LiveGuide
@@ -56,16 +56,18 @@ def _open_path(path: Path) -> None:
     startfile(str(path))
 
 
-def register_hotkey(callback: Callable[[], None], add_hotkey: Callable | None = None) -> bool:
-    """Bind Ctrl+Shift+Space. A failure (no hook permission, no lib) is logged, never raised."""
+def register_hotkey(callback: Callable[[], None], hotkey: str = HOTKEY,
+                    add_hotkey: Callable | None = None) -> bool:
+    """Bind the Help-me hotkey (settings `ui.hotkey`). A failure (no hook permission,
+    no lib) is logged, never raised."""
     try:
         if add_hotkey is None:
             import keyboard
             add_hotkey = keyboard.add_hotkey
-        add_hotkey(HOTKEY, callback)
+        add_hotkey(hotkey, callback)
         return True
     except Exception:
-        _log.exception("could not register hotkey %s", HOTKEY)
+        _log.exception("could not register hotkey %s", hotkey)
         return False
 
 
@@ -534,7 +536,7 @@ class App:
             self.model.set_transcript_only(True)
             return
         try:
-            gate = TurnGate(self.settings.gates.min_gap_s, self.settings.gates.quiet_s)
+            gate = gate_from_settings(self.settings.gates)
             self._call_gen += 1
             gen = self._call_gen
             guide = LiveGuide(

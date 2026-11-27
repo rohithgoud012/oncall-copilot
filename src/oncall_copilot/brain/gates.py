@@ -34,9 +34,12 @@ def is_backchannel(
 class TurnGate:
     """Tracks client speech and fire history to decide when an automatic turn may run."""
 
-    def __init__(self, min_gap_s: float = 6.0, quiet_s: float = 1.0) -> None:
+    def __init__(self, min_gap_s: float = 6.0, quiet_s: float = 1.0, min_words: int = 4,
+                 phrases: Sequence[str] = DEFAULT_BACKCHANNEL) -> None:
         self._min_gap_s = min_gap_s
         self._quiet_s = quiet_s
+        self._min_words = min_words
+        self._phrases = tuple(phrases)
         self._last_client_end: float | None = None
         self._last_fire: float | None = None
         self._armed = False
@@ -46,7 +49,7 @@ class TurnGate:
         if seg.speaker != "client":
             return
         self._last_client_end = seg.end
-        if not is_backchannel(seg.text):
+        if not is_backchannel(seg.text, self._min_words, self._phrases):
             self._armed = True
 
     def ready(self, now: float, engineer_speaking: bool, client_speaking: bool) -> bool:
@@ -67,3 +70,8 @@ class TurnGate:
 
     def force(self) -> None:
         self._forced = True
+
+
+def gate_from_settings(g) -> TurnGate:
+    """The gate built from the `gates:` settings section (app and replay share this)."""
+    return TurnGate(g.min_gap_s, g.quiet_s, min_words=g.min_words, phrases=g.backchannels)
