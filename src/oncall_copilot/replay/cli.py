@@ -23,9 +23,13 @@ from oncall_copilot.brain.prompts import build_live_system, build_report_system
 from oncall_copilot.brain.report import ReportGenerator, render_markdown
 from oncall_copilot.brain.schemas import DeepReply
 from oncall_copilot.brain.usage import UsageLog, format_report, summarize
-from oncall_copilot.config import Settings, StageCfg
+from oncall_copilot.audio.capture import WavFileSource
+from oncall_copilot.audio.pipeline import TranscriptPipeline
+from oncall_copilot.audio.vad import SileroDetector
+from oncall_copilot.config import Settings, StageCfg, load_vocabulary
 from oncall_copilot.kb.local_bm25 import LocalBM25Source
 from oncall_copilot.session.models import CallSession, Segment
+from oncall_copilot.stt import make_transcriber
 
 TICK_S = 0.25            # virtual-clock step between tick() calls
 WORDS_PER_S = 2.5        # script lines carry only a start time; duration is estimated
@@ -41,11 +45,20 @@ def _default_root() -> Path:
 # -- input loading -----------------------------------------------------------------------
 def load_script(path: Path) -> list[Segment]:
     rows = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(rows, list):
+        raise ValueError(f"{Path(path).name}: a script must be a JSON list of lines")
     segs = []
-    for r in rows:
-        t = float(r["t"])
-        text = str(r["text"])
-        segs.append(Segment(r["speaker"], t, t + max(1.0, len(text.split()) / WORDS_PER_S), text))
+    for i, r in enumerate(rows, 1):
+        try:
+            t = float(r["t"])
+            text = str(r["text"])
+            speaker = r["speaker"]
+        except (KeyError, TypeError, ValueError) as e:
+            raise ValueError(f"{Path(path).name}: line {i} needs numeric t, speaker and text "
+                             f"({type(e).__name__}: {e})") from None
+        if speaker not in ("client", "engineer") or not text.strip():
+            raise ValueError(f"{Path(path).name}: line {i} needs speaker client|engineer and text")
+        segs.append(Segment(speaker, t, t + max(1.0, len(text.split()) / WORDS_PER_S), text))
     return segs
 
 
@@ -65,11 +78,6 @@ def load_call_dir(path: Path) -> tuple[list[Segment], str]:
 
 def transcribe_wavs(client: Path, engineer: Path, s: Settings, vocab: str = "") -> list[Segment]:
     """Run a WAV pair through the real VAD + speech-to-text pipeline."""
-    from oncall_copilot.audio.capture import WavFileSource
-    from oncall_copilot.audio.pipeline import TranscriptPipeline
-    from oncall_copilot.audio.vad import SileroDetector
-    from oncall_copilot.stt import make_transcriber
-
     segs: list[Segment] = []
     pipe = TranscriptPipeline(
         [WavFileSource(client, "client"), WavFileSource(engineer, "engineer")],
@@ -137,7 +145,12 @@ class _Replayer:
     def _request_deep(self) -> None:
         last20 = self.segs[-20:]
         query = " ".join(sg.text for sg in last20 if sg.speaker == "client")[-400:]
-        snippets = list(self.kb.search(query, 3)) if query else []
+        snippets: list = []
+        if query:
+            try:
+                snippets = list(self.kb.search(query, 3))
+            except Exception:  # noqa: BLE001 - same as the app: a KB error must not stop the call
+                pass
         with self.state_lock:
             self.deep.request(self.cs.state, last20, snippets, self.clock)
 
@@ -184,7 +197,7 @@ def run_replay(src: Path | list[Path], s: Settings, speed: Literal["fast", "real
     ticket = ""
     if len(srcs) == 2 and all(p.suffix.lower() == ".wav" for p in srcs):
         name = srcs[0].stem
-        segs = transcribe_wavs(srcs[0], srcs[1], s)
+        segs = transcribe_wavs(srcs[0], srcs[1], s, load_vocabulary(root))
     elif len(srcs) == 1 and srcs[0].is_dir():
         name = srcs[0].name
         segs, ticket = load_call_dir(srcs[0])

@@ -12,7 +12,7 @@ from oncall_copilot.stt.openvino_whisper import _preload_system_vc_runtime
 
 _preload_system_vc_runtime()
 
-from oncall_copilot.config import Settings, load_settings  # noqa: E402
+from oncall_copilot.config import Settings, load_settings, load_vocabulary  # noqa: E402
 
 _log = logging.getLogger("oncall_copilot")
 
@@ -48,14 +48,6 @@ def cmd_health(root: Path) -> int:
     return 0 if st.level is Level.GREEN else 1
 
 
-def _vocab(root: Path) -> str:
-    try:
-        lines = (root / "config" / "vocabulary.txt").read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return ""
-    return ", ".join(w.strip() for w in lines if w.strip() and not w.startswith("#"))
-
-
 def cmd_run(root: Path) -> int:
     from oncall_copilot.app import App, register_hotkey
     from oncall_copilot.ui.bridge import Bridge, PanelApi
@@ -65,7 +57,7 @@ def cmd_run(root: Path) -> int:
     _setup_logging(data_dir)
     # OpenVINO's GPU compile can drop kernel.errors.txt into the cwd.
     os.chdir(data_dir)
-    app = App(s, cli=_make_cli(s), vocab_hint=_vocab(root), root=root)
+    app = App(s, cli=_make_cli(s), vocab_hint=load_vocabulary(root), root=root)
     api = PanelApi(app.start_call, app.end_call, app.model.toggle_drawer,
                    app.help_now, app.think_deeper, app.mark_asked, app.copy,
                    app.open_call_folder, app.generate_report, app.dismiss_post_call)

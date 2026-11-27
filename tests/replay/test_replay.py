@@ -110,3 +110,55 @@ def test_samples_are_valid_scripts():
         assert all(r["speaker"] in ("client", "engineer") and isinstance(r["t"], (int, float))
                    and r["text"] for r in rows)
         assert [r["t"] for r in rows] == sorted(r["t"] for r in rows)
+
+
+def test_malformed_script_row_exits_2_with_message(settings, tmp_path, capsys):
+    from oncall_copilot.__main__ import main
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps([{"t": 0, "speaker": "client"}]), encoding="utf-8")
+    code = main(["replay", str(bad), "--root", str(ROOT), "--out-dir", str(tmp_path / "out")])
+    err = capsys.readouterr().err
+    assert code == 2 and err.startswith("error:") and "line 1" in err and "Traceback" not in err
+
+
+def test_kb_error_does_not_kill_replay(settings, tmp_path, monkeypatch):
+    from oncall_copilot.kb.local_bm25 import LocalBM25Source
+
+    calls = {"n": 0}
+    real = LocalBM25Source.search
+
+    def flaky(self, q, k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("kb down")
+        return real(self, q, k)
+
+    monkeypatch.setattr(LocalBM25Source, "search", flaky)
+    from oncall_copilot.replay.cli import _Replayer
+    from oncall_copilot.brain.claude_cli import ClaudeCli
+    from oncall_copilot.brain.usage import UsageLog
+    rp = _Replayer(settings, ROOT, ClaudeCli(settings.claude.cli, UsageLog(tmp_path / "u.jsonl")), "fast")
+    rp.segs = [Segment("client", 0, 2, "my sync is broken")]
+    rp._request_deep()  # must not raise
+    rp.deep.wait(30)
+    rp.guide.end()
+    assert calls["n"] == 1
+
+
+def test_wav_replay_passes_vocabulary_hint(settings, tmp_path, monkeypatch):
+    from oncall_copilot.replay import cli as rcli
+    from tests.audio.test_pipeline import EnergyDetector, FakeTranscriber, write_wav
+
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "vocabulary.txt").write_text("# c\nAcmeSync\nKerberos\n", encoding="utf-8")
+    tr = FakeTranscriber({0.3: "my sync is failing since this morning please help"})
+    monkeypatch.setattr(rcli, "make_transcriber", lambda _s: tr)
+    monkeypatch.setattr(rcli, "SileroDetector", lambda _t: EnergyDetector())
+    client = write_wav(tmp_path / "c.wav", [(1.0, 0.3), (3.0, 0.0)])
+    eng = write_wav(tmp_path / "e.wav", [(4.0, 0.0)])
+    segs = rcli.transcribe_wavs(client, eng, settings, rcli.load_vocabulary(tmp_path))
+    assert segs and tr.hints and all(h == "AcmeSync, Kerberos" for h in tr.hints)
+    # and run_replay itself loads the hint from root
+    tr.hints.clear()
+    rcli.run_replay([client, eng], settings, "fast", None, tmp_path / "out", root=ROOT)
+    assert tr.hints and all(h == rcli.load_vocabulary(ROOT) for h in tr.hints)

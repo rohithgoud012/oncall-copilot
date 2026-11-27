@@ -111,3 +111,12 @@ def load_settings(root: Path) -> Settings:
     """Load ``<root>/config/settings.yaml``."""
     text = (Path(root) / "config" / "settings.yaml").read_text(encoding="utf-8")
     return Settings.model_validate(yaml.safe_load(text) or {})
+
+
+def load_vocabulary(root: Path) -> str:
+    """The speech-to-text vocabulary hint from ``<root>/config/vocabulary.txt`` ('' if absent)."""
+    try:
+        lines = (Path(root) / "config" / "vocabulary.txt").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    return ", ".join(w.strip() for w in lines if w.strip() and not w.startswith("#"))
