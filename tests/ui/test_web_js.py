@@ -34,7 +34,8 @@ el("ticket-text").value = "TICKET-1 printer offline";
 el("ticket").open = true;
 el("start").listeners.click();
 ctx.window.render(view);
-console.log(JSON.stringify({calls, value: el("ticket-text").value, open: el("ticket").open}));
+console.log(JSON.stringify({calls, value: el("ticket-text").value, open: el("ticket").open,
+                            summary: el("summary").textContent}));
 """
 
 LIVE_VIEW = {
@@ -48,12 +49,25 @@ LIVE_VIEW = {
 }
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js not installed")
-def test_ticket_text_cleared_once_the_call_is_live(tmp_path):
+def run_app_js(tmp_path, view):
     harness = tmp_path / "harness.js"
     harness.write_text(HARNESS, encoding="utf-8")
-    out = subprocess.run(["node", str(harness), str(APP_JS), json.dumps(LIVE_VIEW)],
+    out = subprocess.run(["node", str(harness), str(APP_JS), json.dumps(view)],
                          capture_output=True, encoding="utf-8", timeout=30, check=True).stdout
-    res = json.loads(out.strip().splitlines()[-1])
+    return json.loads(out.strip().splitlines()[-1])
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js not installed")
+def test_ticket_text_cleared_once_the_call_is_live(tmp_path):
+    res = run_app_js(tmp_path, LIVE_VIEW)
     assert res["calls"] == ["TICKET-1 printer offline"]  # this call still gets its ticket
     assert res["value"] == "" and res["open"] is False  # the next call starts blank
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js not installed")
+def test_pending_report_text_is_neutral(tmp_path):
+    view = dict(LIVE_VIEW, mode="post_call",
+                post=dict(LIVE_VIEW["post"], report_pending=True))
+    res = run_app_js(tmp_path, view)
+    assert res["summary"] == "Report couldn't be generated — retry."
+    assert "unavailable" not in res["summary"]

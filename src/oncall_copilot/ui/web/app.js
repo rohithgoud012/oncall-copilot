@@ -55,7 +55,7 @@ function renderTranscript(lines) {
 }
 
 function renderPost(p) {
-  $("summary").textContent = p.report_pending ? "Report not ready: Claude was unavailable." : p.summary;
+  $("summary").textContent = p.report_pending ? "Report couldn't be generated — retry." : p.summary;
   $("steps-block").hidden = p.next_steps.length === 0;
   fillList("post-steps", null, p.next_steps.map((s) => s.text + " (" + s.owner.replace("_", " ") + ")"));
   $("generate").hidden = !p.report_pending;

@@ -16,9 +16,11 @@ CREATE TABLE IF NOT EXISTS calls (
     started_at TEXT NOT NULL,
     ended_at TEXT,
     status TEXT NOT NULL,
-    report_pending INTEGER NOT NULL DEFAULT 0
+    report_pending INTEGER NOT NULL DEFAULT 0,
+    report_attempts INTEGER NOT NULL DEFAULT 0
 )
 """
+MAX_REPORT_ATTEMPTS = 3  # failed report generations before a call stops being retried
 
 
 class CallStore:
@@ -29,6 +31,9 @@ class CallStore:
         self._db = self._dir / "calls.db"
         with self._connect() as con:
             con.execute(_SCHEMA)
+            cols = {r[1] for r in con.execute("PRAGMA table_info(calls)")}
+            if "report_attempts" not in cols:  # index created before the attempt cap
+                con.execute("ALTER TABLE calls ADD COLUMN report_attempts INTEGER NOT NULL DEFAULT 0")
 
     def _connect(self) -> sqlite3.Connection:
         return _Conn(self._db)
@@ -101,10 +106,18 @@ class CallStore:
                 (meta["ended_at"], call_id),
             )
 
+    def record_report_failure(self, call_id: str) -> None:
+        """Count a failed report generation; after MAX_REPORT_ATTEMPTS it is not retried."""
+        self.mark_report_pending(call_id)
+        with self._connect() as con:
+            con.execute("UPDATE calls SET report_attempts = report_attempts + 1 WHERE call_id = ?",
+                        (call_id,))
+
     def pending_reports(self) -> list[str]:
         with self._connect() as con:
             rows = con.execute(
-                "SELECT call_id FROM calls WHERE report_pending = 1 ORDER BY started_at, call_id"
+                "SELECT call_id FROM calls WHERE report_pending = 1 AND report_attempts < ?"
+                " ORDER BY started_at, call_id", (MAX_REPORT_ATTEMPTS,)
             ).fetchall()
         return [r[0] for r in rows]
 

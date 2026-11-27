@@ -24,7 +24,7 @@ from oncall_copilot.brain.health import (HealthMonitor, HealthStatus, Level, che
                                          check_startup)
 from oncall_copilot.brain.live import GuidanceStatus, GuidanceUpdate, LiveGuide
 from oncall_copilot.brain.prompts import build_live_system, build_report_system
-from oncall_copilot.brain.report import ReportGenerator, generate_and_save
+from oncall_copilot.brain.report import ReportGenerator, generate_and_save, save_empty_call_report
 from oncall_copilot.brain.schemas import DeepReply
 from oncall_copilot.brain.usage import UsageLog
 from oncall_copilot.config import Settings
@@ -387,7 +387,9 @@ class App:
     def _report_worker(self, snap: CallSession) -> None:
         report = None
         try:
-            if self._guidance_available():  # same condition: a root and a usable Claude CLI
+            if not snap.segments:  # nothing was said: stub report, no tokens
+                report = save_empty_call_report(snap, self.store)
+            elif self._guidance_available():  # same condition: a root and a usable Claude CLI
                 report = generate_and_save(self._get_report_gen(), snap, self.store)
         except Exception:
             _log.exception("report generation failed")

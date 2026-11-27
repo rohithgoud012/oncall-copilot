@@ -240,6 +240,7 @@ class ReportEnv(Env):
 def started(app):
     app.startup().join(5)
     app.start_call("t")
+    app.wait_until_done(10)  # transcript in: an empty call would get the stub report
 
 
 def post(app):
@@ -542,3 +543,23 @@ def test_device_change_notice_is_transient(tmp_path):
     now[0] += 6
     assert app.model.to_view()["cue"] is None
     app.end_call()
+
+
+def test_empty_call_gets_stub_report_and_no_claude_call(tmp_path):
+    env = ReportEnv()
+    app = make_guided(tmp_path, env, client_text="")  # nothing intelligible was said
+    started(app)
+    app.end_call()
+    assert wait_for(lambda: post(app)["summary"] == "No speech was captured on this call.")
+    assert env.report_prompts == [] and app.store.pending_reports() == []
+    assert (app.store.call_dir(app._post_cs.call_id) / "report.md").exists()
+
+
+def test_empty_call_stub_even_when_claude_unavailable(tmp_path):
+    env = ReportEnv()
+    app = make_guided(tmp_path, env, health=RED, client_text="")
+    app._root = None  # no guidance at all: transcript-only install
+    started(app)
+    app.end_call()
+    assert wait_for(lambda: post(app)["summary"] == "No speech was captured on this call.")
+    assert post(app)["report_pending"] is False

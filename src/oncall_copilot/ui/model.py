@@ -109,7 +109,7 @@ class PanelModel:
         self._changed()
 
     def set_report_pending(self, pending: bool = True) -> None:
-        """True: Claude was unavailable (show Generate report). False: retry under way."""
+        """True: no report yet (show Generate report). False: retry under way."""
         with self._lock:
             if self.mode != "post_call":
                 return

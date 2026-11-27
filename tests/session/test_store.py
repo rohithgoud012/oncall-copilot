@@ -101,3 +101,33 @@ def test_ended_at_set_by_mark_pending_and_preserved_by_save_report(tmp_path):
     # a stale in-memory session (ended_at None) must not overwrite either
     store.save_report(cs, "# R", {})
     assert _row(tmp_path, cs.call_id)[1] == ended
+
+
+def test_report_attempts_capped(tmp_path):
+    store = CallStore(tmp_path)
+    cs = store.new_call()
+    store.mark_report_pending(cs.call_id)
+    for _ in range(2):
+        store.record_report_failure(cs.call_id)
+        assert store.pending_reports() == [cs.call_id]
+    store.record_report_failure(cs.call_id)  # third failed attempt: stop retrying
+    assert store.pending_reports() == []
+    store.mark_report_pending(cs.call_id)  # e.g. the post-call view re-queues it
+    assert store.pending_reports() == []
+
+
+def test_old_index_without_attempts_column_is_migrated(tmp_path):
+    import sqlite3
+    con = sqlite3.connect(tmp_path / "calls.db")
+    con.execute("CREATE TABLE calls (call_id TEXT PRIMARY KEY, started_at TEXT NOT NULL,"
+                " ended_at TEXT, status TEXT NOT NULL, report_pending INTEGER NOT NULL DEFAULT 0)")
+    con.execute("INSERT INTO calls VALUES ('old', '2026-01-01T00:00:00', NULL, 'ended', 1)")
+    con.commit()
+    con.close()
+    store = CallStore(tmp_path)
+    (tmp_path / "calls" / "old").mkdir()
+    (tmp_path / "calls" / "old" / "meta.json").write_text(
+        json.dumps({"call_id": "old", "started_at": "2026-01-01T00:00:00"}), encoding="utf-8")
+    assert store.pending_reports() == ["old"]
+    store.record_report_failure("old")
+    assert store.pending_reports() == ["old"]

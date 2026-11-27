@@ -184,3 +184,29 @@ def test_report_input_has_ruled_out_and_capped_open_questions_but_no_deep_sugges
     assert "ruled out: DNS outage" in prompt
     assert "DEEP-SUGGESTED-STEP" not in prompt  # guidance, not a call fact
     assert "Question 8?" in prompt and "Question 3?" not in prompt  # newest five only
+
+
+def test_report_retries_stop_after_three_failures(tmp_path):
+    store = CallStore(tmp_path)
+    cs = _call(store, [_seg("client", "one")])
+    store.mark_report_pending(cs.call_id)
+    cli = RecordingCli(ok=False)
+    gen = ReportGenerator(cli, _settings(), SYSTEM)
+    for _ in range(5):
+        retry_pending(store, gen)
+    assert len(cli.prompts) == 3 and store.pending_reports() == []
+
+
+def test_empty_call_gets_stub_report_without_claude(tmp_path):
+    from oncall_copilot.brain.report import save_empty_call_report
+    store = CallStore(tmp_path)
+    cs = _call(store, [], ticket="INC-1")
+    store.mark_report_pending(cs.call_id)
+    r = save_empty_call_report(cs, store)
+    assert r.summary == "No speech was captured on this call." and r.client_email == ""
+    assert store.pending_reports() == []
+    assert "No speech was captured" in (store.call_dir(cs.call_id) / "report.md").read_text(
+        encoding="utf-8")
+    cli = RecordingCli()
+    assert generate_and_save(ReportGenerator(cli, _settings(), SYSTEM), cs, store).summary == r.summary
+    assert cli.prompts == []  # never a Sonnet call for an empty call

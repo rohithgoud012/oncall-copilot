@@ -9,7 +9,7 @@ import re
 from collections.abc import Sequence
 
 from oncall_copilot.brain.claude_cli import ClaudeCli
-from oncall_copilot.brain.schemas import Report, parse_model
+from oncall_copilot.brain.schemas import Report, RootCause, parse_model
 from oncall_copilot.config import Settings
 from oncall_copilot.session.models import OPEN_QUESTIONS_MAX, CallSession, CaseState, Segment
 from oncall_copilot.session.store import CallStore
@@ -109,11 +109,26 @@ def render_markdown(r: Report) -> str:
     return "\n".join(out)
 
 
+EMPTY_CALL_SUMMARY = "No speech was captured on this call."
+
+
+def save_empty_call_report(cs: CallSession, store: CallStore) -> Report:
+    """A call with no transcript gets a stub report: no Claude call, no tokens."""
+    r = Report(summary=EMPTY_CALL_SUMMARY, call_type=cs.state.call_type or "other",
+               issue_in_client_words="", root_cause=RootCause(status="unknown", text=""),
+               status="info_only", client_email="", ticket_note="")
+    store.save_report(cs, render_markdown(r), r.model_dump())
+    return r
+
+
 def generate_and_save(gen: ReportGenerator, cs: CallSession, store: CallStore) -> Report | None:
-    """Generate and persist the report. On failure the call is marked pending for a later retry."""
+    """Generate and persist the report. On failure the call stays pending for a later retry
+    (at most MAX_REPORT_ATTEMPTS failures). An empty call gets the stub report."""
+    if not cs.segments:
+        return save_empty_call_report(cs, store)
     r = gen.generate(cs)
     if r is None:
-        store.mark_report_pending(cs.call_id)
+        store.record_report_failure(cs.call_id)
         return None
     store.save_report(cs, render_markdown(r), r.model_dump())
     return r
