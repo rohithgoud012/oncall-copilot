@@ -31,7 +31,9 @@ def test_defaults_match_spec(tmp_path):
     assert s.timers.idle_auth_check_s == 600 and s.timers.offline_recheck_s == 30
     assert s.timers.end_call_suggest_s == 45
     assert s.audio.keep_audio is False
-    assert s.stt.model == "whisper-small.en" and s.stt.device == "GPU"
+    # CPU by default: measured faster than this laptop's iGPU (GPU stays a setting)
+    assert s.stt.model == "whisper-small.en" and s.stt.device == "CPU"
+    assert s.stt.fallback_device == "CPU"
     assert s.paths.data_dir.name == "OnCallCopilot"
 
 

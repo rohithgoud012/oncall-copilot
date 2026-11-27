@@ -19,6 +19,7 @@ def settings(tmp_path):
 
 
 def test_factory_falls_back_to_cpu_then_faster_whisper(settings, monkeypatch, caplog):
+    settings.stt.device = "GPU"
     tried = []
 
     class BoomOV:
@@ -41,6 +42,7 @@ def test_factory_falls_back_to_cpu_then_faster_whisper(settings, monkeypatch, ca
 
 
 def test_factory_prefers_openvino_gpu(settings, monkeypatch):
+    settings.stt.device = "GPU"
     class OkOV:
         def __init__(self, model_dir, device):
             self.device = device
@@ -50,6 +52,7 @@ def test_factory_prefers_openvino_gpu(settings, monkeypatch):
 
 
 def test_factory_cpu_when_gpu_fails(settings, monkeypatch):
+    settings.stt.device = "GPU"
     class GpuBadOV:
         def __init__(self, model_dir, device):
             if device == "GPU":
@@ -58,3 +61,17 @@ def test_factory_cpu_when_gpu_fails(settings, monkeypatch):
 
     monkeypatch.setattr(ov_mod, "OpenVinoWhisperTranscriber", GpuBadOV)
     assert make_transcriber(settings).device == "CPU"
+
+
+def test_factory_default_is_openvino_cpu_only(settings, monkeypatch):
+    tried = []
+
+    class BoomOV:
+        def __init__(self, model_dir, device):
+            tried.append(device)
+            raise RuntimeError(f"no {device}")
+
+    monkeypatch.setattr(ov_mod, "OpenVinoWhisperTranscriber", BoomOV)
+    monkeypatch.setattr(fw_mod, "FasterWhisperTranscriber", lambda m: "fw")
+    assert make_transcriber(settings) == "fw"
+    assert tried == ["CPU"]  # CPU device and CPU fallback: tried once

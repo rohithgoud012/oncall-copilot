@@ -67,7 +67,7 @@ class VadCfg(_Strict):
 class SttCfg(_Strict):
     backend: str = "openvino"
     model: str = "whisper-small.en"
-    device: str = "GPU"
+    device: str = "CPU"
     fallback_device: str = "CPU"
 
 

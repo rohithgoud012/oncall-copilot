@@ -10,7 +10,7 @@ vad:
 stt:
   backend: openvino
   model: whisper-small.en
-  device: GPU
+  device: CPU             # CPU or GPU; CPU loads in ~4 s vs ~37 s and keeps up better on the target laptop
   fallback_device: CPU
 claude:
   cli: ["claude"]
