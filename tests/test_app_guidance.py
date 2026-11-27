@@ -312,3 +312,32 @@ def test_deep_result_reaches_the_next_haiku_turn(tmp_path):
     app.help_now()  # next turn carries the compact deep line
     assert wait_for(lambda: any("[DEEP] likely: Stale cache; next: Clear it" in m for m in env.sent))
     app.end_call()
+
+
+def test_kb_index_built_once_at_startup_off_the_call_path(tmp_path, monkeypatch):
+    import oncall_copilot.app as appmod
+    release, built = threading.Event(), []
+
+    class SlowKb:
+        def __init__(self, folder):
+            built.append(folder)
+            release.wait(10)  # indexing a big knowledge folder
+
+        def search(self, q, k=3):
+            return ["hit"]
+
+    monkeypatch.setattr(appmod, "LocalBM25Source", SlowKb)
+    env = Env()
+    app = make_app(tmp_path, env)
+    app.startup().join(5)
+    assert wait_for(lambda: built)  # indexing started at startup
+    t0 = time.monotonic()
+    app.start_call("t")
+    assert time.monotonic() - t0 < 2  # Start call never waits on the index
+    assert app._get_kb().search("anything") == []  # not ready yet: no snippets, no blocking
+    release.set()
+    assert wait_for(lambda: app._get_kb().search("anything") == ["hit"])
+    app.end_call()
+    app.start_call("again")
+    app.end_call()
+    assert len(built) == 1  # built once, reused by every call

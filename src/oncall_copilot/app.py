@@ -110,6 +110,28 @@ class _WavTee:
                     self._wav = None
 
 
+class _BackgroundKb:
+    """The knowledge index, built once on a background thread. Searches return nothing
+    until it is ready, so neither Start call nor a live turn ever waits on indexing."""
+
+    def __init__(self, build: Callable[[], KnowledgeSource]):
+        self._src: KnowledgeSource | None = None
+        self.ready = threading.Event()
+        threading.Thread(target=self._run, args=(build,), name="kb-index", daemon=True).start()
+
+    def _run(self, build: Callable[[], KnowledgeSource]) -> None:
+        try:
+            self._src = build()
+        except Exception:
+            _log.exception("knowledge index failed; guidance runs without it")
+        finally:
+            self.ready.set()
+
+    def search(self, query: str, k: int = 3) -> list[Snippet]:
+        src = self._src
+        return list(src.search(query, k)) if src is not None else []
+
+
 class App:
     def __init__(
         self,
@@ -150,6 +172,7 @@ class App:
         # live guidance (needs `root` for prompts and the knowledge folder; else transcript-only)
         self._root = Path(root) if root is not None else None
         self._kb = kb
+        self._kb_lock = threading.Lock()
         self._live_session_factory = live_session_factory
         self._auth_check = auth_check
         self._live_system: str | None = None
@@ -185,6 +208,9 @@ class App:
 
     def startup(self) -> threading.Thread:
         """Run the health check and preload the speech model on background threads."""
+        if self._root is not None:
+            self._get_kb()  # start indexing the knowledge folder now, off the call path
+
         def health() -> None:
             try:
                 st = self._check_health()
@@ -519,9 +545,12 @@ class App:
         return self._live_system
 
     def _get_kb(self) -> KnowledgeSource:
-        if self._kb is None:
-            self._kb = LocalBM25Source(self._root / "knowledge")
-        return self._kb
+        """Never blocks: the first call starts the one background build."""
+        with self._kb_lock:
+            if self._kb is None:
+                folder = self._root / "knowledge"
+                self._kb = _BackgroundKb(lambda: LocalBM25Source(folder))
+            return self._kb
 
     def _make_live_session(self) -> LiveSession:
         if self._live_session_factory is not None:
