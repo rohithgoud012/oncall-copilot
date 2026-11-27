@@ -2,8 +2,11 @@
 
 One capture thread per source feeds a VAD segmenter; finished utterances go to a
 single transcription worker. The worker releases utterances in end-time order:
-an utterance waits until every still-running source has advanced past its end
-(or MAX_HOLD_S passes, so a stalled source cannot block the transcript).
+an utterance waits until every still-running source has advanced past its end.
+A mic (engineer) utterance also waits until the client channel is far enough past
+it that any overlapping client utterance has been cut, and that client audio is
+transcribed first, so the echo filter can compare the two. A source that stops
+delivering frames for MAX_HOLD_S no longer holds anything back.
 """
 from __future__ import annotations
 
@@ -16,7 +19,7 @@ from collections import deque
 from typing import Callable
 
 from oncall_copilot.audio.capture import TARGET_RATE, AudioSource
-from oncall_copilot.audio.echo import is_echo
+from oncall_copilot.audio.echo import OVERLAP_S, is_echo
 from oncall_copilot.audio.vad import Segmenter, Utterance, VoiceDetector
 from oncall_copilot.session.models import Segment, Speaker
 from oncall_copilot.stt.base import Transcriber
@@ -25,6 +28,7 @@ _log = logging.getLogger(__name__)
 DEVICE_NOTICE = "Audio device changed"
 MAX_HOLD_S = 3.0
 ECHO_WINDOW_S = 30.0
+QUEUE_WARN_S = 10.0  # log when this much audio is waiting to be transcribed
 
 
 class TranscriptPipeline:
@@ -60,7 +64,13 @@ class TranscriptPipeline:
         self._heap: list[tuple[float, int, Utterance, float]] = []
         self._seq = itertools.count()
         self._mark: dict[int, float] = {}  # source index -> latest frame end time
+        self._last_advance: dict[int, float] = {}  # source index -> clock() of its last frame
+        self._speaker: dict[int, Speaker] = {}  # source index -> who it carries
+        self._speech_start: dict[int, float | None] = {}  # utterance being built, if any
         self._active: set[int] = set()
+        self._pre: dict[int, str] = {}  # heap seq -> client text transcribed early (echo check)
+        self._queued_s = 0.0  # seconds of audio waiting in the heap
+        self._queue_warned = False
         self._threads: list[threading.Thread] = []
         self._worker: threading.Thread | None = None
         self._client_recent: deque[Segment] = deque()
@@ -120,7 +130,8 @@ class TranscriptPipeline:
                         if seg.in_speech != speaking:
                             speaking = seg.in_speech
                             self._notify_speaking(speaker, speaking)
-                        self._advance(idx, frame.t + len(frame.pcm) / TARGET_RATE)
+                        self._advance(idx, frame.t + len(frame.pcm) / TARGET_RATE,
+                                      speaker, seg.speech_start)
                         if self._stop.is_set():
                             break
                     break  # source exhausted or closed
@@ -131,6 +142,7 @@ class TranscriptPipeline:
                     # never leave a stuck "speaking" flag or a half-built utterance
                     for utt in seg.flush():
                         self._enqueue(utt)
+                    self._advance(idx, None, speaker, None)
                     if speaking and speaker is not None:
                         speaking = False
                         self._notify_speaking(speaker, False)
@@ -156,52 +168,112 @@ class TranscriptPipeline:
         except Exception:
             _log.exception("on_speaking failed")
 
-    def _advance(self, idx: int, t: float) -> None:
+    def _advance(self, idx: int, t: float | None, speaker: Speaker | None,
+                 speech_start: float | None) -> None:
         with self._cv:
-            self._mark[idx] = t
+            if t is not None:
+                self._mark[idx] = t
+                self._last_advance[idx] = self._clock()
+            if speaker is not None:
+                self._speaker[idx] = speaker
+            self._speech_start[idx] = speech_start
             self._cv.notify_all()
 
     def _enqueue(self, utt: Utterance) -> None:
         with self._cv:
             heapq.heappush(self._heap, (utt.end, next(self._seq), utt, self._clock()))
+            self._queued_s += utt.end - utt.start
+            if self._queued_s > QUEUE_WARN_S and not self._queue_warned:
+                self._queue_warned = True
+                _log.warning("transcription is falling behind: %.1f s of audio waiting",
+                             self._queued_s)
             self._cv.notify_all()
 
     # -- transcription side ------------------------------------------------
-    def _ready(self) -> bool:
-        end, _, _, queued = self._heap[0]
-        if not self._active or self._clock() - queued >= self._max_hold:
-            return True
-        return all(self._mark.get(i, 0.0) >= end for i in self._active)
+    def _caught_up(self, i: int, utt: Utterance) -> bool:
+        mark = self._mark.get(i, 0.0)
+        if utt.speaker == "engineer" and self._speaker.get(i) == "client":
+            # Any client utterance overlapping this mic one must already be cut.
+            start = self._speech_start.get(i)
+            return (mark >= utt.end + self._silence_ms / 1000 + OVERLAP_S
+                    and (start is None or start >= utt.end + OVERLAP_S))
+        return mark >= utt.end
 
-    def _next_utterance(self) -> Utterance | None:
+    def _ready(self) -> bool:
+        _, _, utt, queued = self._heap[0]
+        if not self._active:
+            return True
+        now = self._clock()
+        # Safety cap: a source that advances but never satisfies the hold cannot block forever.
+        cap = self._max_hold + (self._max_utterance_ms + self._silence_ms) / 1000 + OVERLAP_S
+        if now - queued >= cap:
+            return True
+        for i in self._active:
+            if self._caught_up(i, utt):
+                continue
+            if now - max(self._last_advance.get(i, queued), queued) >= self._max_hold:
+                continue  # stalled source: it no longer holds the transcript back
+            return False
+        return True
+
+    def _next_utterance(self) -> tuple[int, Utterance] | None:
         with self._cv:
             while True:
                 if self._heap and self._ready():
-                    return heapq.heappop(self._heap)[2]
+                    _, seq, utt, _ = heapq.heappop(self._heap)
+                    self._queued_s = max(0.0, self._queued_s - (utt.end - utt.start))
+                    if self._queued_s <= QUEUE_WARN_S / 2:
+                        self._queue_warned = False
+                    return seq, utt
                 if not self._heap and (self._stop.is_set() or not self._active):
                     return None
                 self._cv.wait(0.1)
 
     def _work(self) -> None:
         while True:
-            utt = self._next_utterance()
-            if utt is None:
+            item = self._next_utterance()
+            if item is None:
                 break
             try:
-                self._handle(utt)
+                self._handle(*item)
             except Exception:
                 _log.exception("transcription failed; continuing")
 
-    def _handle(self, utt: Utterance) -> None:
+    def _transcribe_client(self, utt: Utterance) -> str:
+        text = self._transcriber.transcribe(utt.audio, self._vocab).strip()
+        if text:
+            self._client_recent.append(Segment(utt.speaker, utt.start, utt.end, text))
+            while self._client_recent and self._client_recent[0].end < utt.end - ECHO_WINDOW_S:
+                self._client_recent.popleft()
+        return text
+
+    def _transcribe_overlapping_client(self, mic: Utterance) -> None:
+        """Transcribe queued client utterances that overlap `mic` ahead of their turn,
+        so the echo check sees them. Their segments are still emitted in end order."""
+        with self._cv:
+            todo = [(seq, u) for _, seq, u, _ in self._heap
+                    if u.speaker == "client" and seq not in self._pre
+                    and u.start < mic.end + OVERLAP_S and u.end > mic.start - OVERLAP_S]
+        for seq, u in sorted(todo, key=lambda x: x[1].end):
+            try:
+                self._pre[seq] = self._transcribe_client(u)
+            except Exception:
+                _log.exception("early client transcription failed; retried in order")
+
+    def _handle(self, seq: int, utt: Utterance) -> None:
+        if utt.speaker == "client":
+            text = self._pre.pop(seq, None)
+            if text is None:
+                text = self._transcribe_client(utt)
+            if text:
+                self._on_segment(Segment(utt.speaker, utt.start, utt.end, text))
+            return
+        self._transcribe_overlapping_client(utt)
         text = self._transcriber.transcribe(utt.audio, self._vocab).strip()
         if not text:
             return
         seg = Segment(utt.speaker, utt.start, utt.end, text)
-        if utt.speaker == "client":
-            self._client_recent.append(seg)
-            while self._client_recent and self._client_recent[0].end < utt.end - ECHO_WINDOW_S:
-                self._client_recent.popleft()
-        elif is_echo(seg, list(self._client_recent)):
+        if is_echo(seg, list(self._client_recent)):
             _log.info("dropped echo: %r", text)
             return
         self._on_segment(seg)

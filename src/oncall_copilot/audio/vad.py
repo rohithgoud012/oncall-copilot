@@ -91,6 +91,11 @@ class Segmenter:
     def in_speech(self) -> bool:
         return bool(self._frames)
 
+    @property
+    def speech_start(self) -> float | None:
+        """Start time of the utterance being built, None between utterances."""
+        return self._start if self._frames else None
+
     def _emit(self) -> Utterance:
         utt = Utterance(self._speaker, self._start, self._end, np.concatenate(self._frames))
         self._reset()

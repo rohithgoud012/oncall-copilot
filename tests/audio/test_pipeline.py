@@ -151,3 +151,43 @@ def test_transcriber_error_does_not_kill_worker(tmp_path):
     p.wait_until_done(timeout=20)
     p.stop()
     assert [s.text for s in c.segments] == ["second one"]
+
+
+def test_pipeline_drops_echo_that_ends_before_client(tmp_path):
+    # The client speaks 0-2.0 s; the attenuated echo on the mic ends earlier (0.2-1.5 s), so
+    # the mic utterance is cut before the client one exists. It must still be checked
+    # against the client text (review finding F1).
+    for realtime in (False, True):
+        client = write_wav(tmp_path / f"c{realtime}.wav", [(2.0, 0.3), (2.0, 0.0)])
+        mic = write_wav(tmp_path / f"e{realtime}.wav", [(0.2, 0.0), (1.3, 0.6), (2.5, 0.0)])
+        srcs = [WavFileSource(client, "client", realtime=realtime),
+                WavFileSource(mic, "engineer", realtime=realtime)]
+        c, _ = run_pipeline(srcs, {0.3: "Can you restart the service",
+                                   0.6: "can you restart the service?"})
+        assert [s.speaker for s in c.segments] == ["client"], realtime
+
+
+def test_pipeline_keeps_real_engineer_reply_during_client_speech(tmp_path):
+    # Not an echo: different words. It is held until the client turn is transcribed, then
+    # emitted in end-time order.
+    client = write_wav(tmp_path / "c.wav", [(2.0, 0.3), (2.0, 0.0)])
+    mic = write_wav(tmp_path / "e.wav", [(0.2, 0.0), (1.3, 0.6), (2.5, 0.0)])
+    srcs = [WavFileSource(client, "client"), WavFileSource(mic, "engineer")]
+    c, tr = run_pipeline(srcs, {0.3: "the sync stopped on monday", 0.6: "let me check the logs"})
+    assert [(s.speaker, s.text) for s in c.segments] == [
+        ("engineer", "let me check the logs"), ("client", "the sync stopped on monday")]
+    assert len(tr.hints) == 2  # each utterance transcribed exactly once
+
+
+def test_queue_depth_logged_when_transcription_falls_behind(tmp_path, caplog):
+    wav = write_wav(tmp_path / "c.wav", [(11.0, 0.3), (1.0, 0.0)])
+    with caplog.at_level("WARNING", logger="oncall_copilot.audio.pipeline"):
+        run_pipeline([WavFileSource(wav, "client")], {0.3: "long monologue"})
+    assert any("s of audio waiting" in r.getMessage() for r in caplog.records)
+
+
+def test_queue_depth_not_logged_for_short_backlog(tmp_path, caplog):
+    wav = write_wav(tmp_path / "c.wav", [(2.0, 0.3), (1.0, 0.0)])
+    with caplog.at_level("WARNING", logger="oncall_copilot.audio.pipeline"):
+        run_pipeline([WavFileSource(wav, "client")], {0.3: "short"})
+    assert not any("audio waiting" in r.getMessage() for r in caplog.records)
