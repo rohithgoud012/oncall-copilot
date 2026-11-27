@@ -3,11 +3,57 @@
 Windows desktop side panel that listens to an on-call support call (local Whisper transcription)
 and suggests what to say next via the Claude Code CLI (subscription login, no API keys).
 
-Prerequisite: Claude Code CLI installed and signed in.
+## Install
+
+Prerequisite: the Claude Code CLI, installed and signed in on your subscription (no API keys):
+
+    claude auth login
+
+If `claude` is not on PATH the panel shows a red "Claude CLI not found" message with the fix;
+the app still opens and transcript-only calls work.
+
+From source:
 
     python -m venv .venv
     .venv/Scripts/python -m pip install -e .[dev]
     .venv/Scripts/python -m pytest
+    .venv/Scripts/python -m oncall_copilot            # run the panel (also: health | replay | usage)
+
+Windows build (one folder, `dist/oncall-copilot/oncall-copilot.exe`):
+
+    .venv/Scripts/python -m PyInstaller oncall_copilot.spec --noconfirm
+
+## First run
+
+The speech model is not bundled. On first run the panel shows "Preparing speech model..." while
+the pre-converted OpenVINO Whisper model (`OpenVINO/whisper-small.en-int8-ov`) is downloaded into
+`%APPDATA%/OnCallCopilot/models` (internet needed once). If that fails and faster-whisper is
+available the cue reads "Speech model unavailable - using CPU fallback". Run
+`oncall-copilot health` to check the Claude connection (GREEN = ready). Calls, logs
+(`oncall.log`) and usage live in `%APPDATA%/OnCallCopilot`.
+
+## Tuning files
+
+Edit these and restart (no rebuild when running from source):
+
+- `config/engineer.yaml` - who you are and how you work
+- `config/settings.yaml`, `config/vocabulary.txt` - models, gates, timers, speech vocabulary hints
+- `playbooks/` - per-situation guidance; `prompts/` - live, deep and report prompts
+- `knowledge/` - your own notes/PDFs, searched locally per turn
+
+In the frozen build these folders are bundled under `_internal/`; to tune them, copy the folders
+next to `oncall-copilot.exe` (a `config/settings.yaml` beside the exe makes it use that copy for
+`config`, `prompts`, `playbooks` and `knowledge`).
+
+## Known environment notes
+
+- `onnxruntime` is pinned `<1.21`: newer builds fail to load on the target Windows 10 machine.
+- An old `msvcp140.dll` (Anaconda, or bundled with other software) shadows the System32 one and
+  crashes OpenVINO. The app loads System32's MSVC runtime before anything else, and the build
+  excludes the bundled copies. Keep the Visual C++ Redistributable current.
+- OpenVINO telemetry is opted out before OpenVINO is imported; this writes a consent file under
+  `%LOCALAPPDATA%/Intel Corporation/openvino_telemetry`, so it applies user-wide to all OpenVINO apps.
+- OpenVINO GPU compile writes `kernel.errors.txt` to the working directory; the app runs from its data folder.
 
 ## Replay and usage
 

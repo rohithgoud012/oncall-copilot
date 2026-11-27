@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
 import logging
 import os
 import threading
@@ -32,13 +33,16 @@ from oncall_copilot.kb.local_bm25 import LocalBM25Source
 from oncall_copilot.ui import clipboard
 from oncall_copilot.session.models import CallSession, Segment, Speaker
 from oncall_copilot.session.store import CallStore
-from oncall_copilot.stt import make_transcriber
+from oncall_copilot.stt import ensure_whisper_model, make_transcriber, model_dir
+from oncall_copilot.stt.acquire import is_ready
 from oncall_copilot.stt.base import Transcriber
 from oncall_copilot.ui.model import PanelModel
 
 _log = logging.getLogger(__name__)
 SPEECH_UNAVAILABLE = "Speech model unavailable"
 LOADING_SPEECH = "Loading speech model..."
+PREPARING_SPEECH = "Preparing speech model…"
+SPEECH_FALLBACK = "Speech model unavailable — using CPU fallback"
 AUDIO_UNAVAILABLE = "Audio unavailable"
 HOTKEY = "ctrl+shift+space"
 TICK_S = 0.25
@@ -121,6 +125,7 @@ class App:
         kb: KnowledgeSource | None = None,
         live_session_factory: Callable[[], LiveSession] | None = None,
         auth_check: Callable[[], HealthStatus] | None = None,
+        model_export: Callable[[str, Path], object] | None = None,
     ):
         self.settings = settings
         self.model = model or PanelModel()
@@ -133,6 +138,7 @@ class App:
         self._detector_factory = detector_factory or (
             lambda: SileroDetector(settings.vad.threshold))
         self._vocab = vocab_hint
+        self._model_export = model_export  # None: never fetch (tests, replay)
         self._transcriber: Transcriber | None = None
         self._stt_lock = threading.Lock()
         self._call_lock = threading.Lock()
@@ -215,9 +221,29 @@ class App:
                 self.model.set_cue(None)
             self._fix_cue = None
 
+    def _prepare_model(self) -> None:
+        """First run: fetch the speech model into data_dir/models if it is missing."""
+        if self._model_export is None or self.settings.stt.backend != "openvino":
+            return
+        if is_ready(model_dir(self.settings)):
+            return
+        if self._fix_cue is None:  # never hide the red "fix this" line
+            self.model.set_cue(PREPARING_SPEECH)
+        try:
+            ensure_whisper_model(self.settings, self._model_export)
+        except Exception:
+            _log.exception("speech model download/export failed")
+            if importlib.util.find_spec("faster_whisper") is not None:
+                if self._fix_cue is None:
+                    self.model.set_cue(SPEECH_FALLBACK)
+                return
+        if self.model.to_view()["cue"] == PREPARING_SPEECH:
+            self.model.set_cue(None)
+
     def _get_transcriber(self) -> Transcriber | None:
         with self._stt_lock:
             if self._transcriber is None:
+                self._prepare_model()
                 try:
                     self._transcriber = self._transcriber_factory(self.settings)
                 except Exception:

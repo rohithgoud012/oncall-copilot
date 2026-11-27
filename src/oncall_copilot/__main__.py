@@ -12,14 +12,9 @@ from oncall_copilot.stt.openvino_whisper import _preload_system_vc_runtime
 
 _preload_system_vc_runtime()
 
-from oncall_copilot.config import Settings, load_settings, load_vocabulary  # noqa: E402
+from oncall_copilot.config import Settings, load_settings, load_vocabulary, resource_root  # noqa: E402
 
 _log = logging.getLogger("oncall_copilot")
-
-
-def _default_root() -> Path:
-    here = Path(__file__).resolve().parents[2]  # repo root for an editable install
-    return here if (here / "config" / "settings.yaml").exists() else Path.cwd()
 
 
 def _setup_logging(data_dir: Path) -> None:
@@ -57,7 +52,10 @@ def cmd_run(root: Path) -> int:
     _setup_logging(data_dir)
     # OpenVINO's GPU compile can drop kernel.errors.txt into the cwd.
     os.chdir(data_dir)
-    app = App(s, cli=_make_cli(s), vocab_hint=load_vocabulary(root), root=root)
+    from oncall_copilot.stt.acquire import acquire_whisper_model
+
+    app = App(s, cli=_make_cli(s), vocab_hint=load_vocabulary(root), root=root,
+              model_export=acquire_whisper_model)
     api = PanelApi(app.start_call, app.end_call, app.model.toggle_drawer,
                    app.help_now, app.think_deeper, app.mark_asked, app.copy,
                    app.open_call_folder, app.generate_report, app.dismiss_post_call)
@@ -108,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="usage: log path (default <data_dir>/usage.jsonl)")
     p.add_argument("--root", type=Path, default=None, help="folder containing config/")
     args = p.parse_args(argv)
-    root = (args.root or _default_root()).resolve()
+    root = (args.root or resource_root()).resolve()
     if args.command == "health":
         return cmd_health(root)
     if args.command == "replay":

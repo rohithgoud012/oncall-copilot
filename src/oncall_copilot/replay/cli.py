@@ -26,7 +26,7 @@ from oncall_copilot.brain.usage import UsageLog, format_report, summarize
 from oncall_copilot.audio.capture import WavFileSource
 from oncall_copilot.audio.pipeline import TranscriptPipeline
 from oncall_copilot.audio.vad import SileroDetector
-from oncall_copilot.config import Settings, StageCfg, load_vocabulary
+from oncall_copilot.config import Settings, StageCfg, load_vocabulary, resource_root
 from oncall_copilot.kb.local_bm25 import LocalBM25Source
 from oncall_copilot.session.models import CallSession, Segment
 from oncall_copilot.stt import make_transcriber
@@ -35,11 +35,6 @@ TICK_S = 0.25            # virtual-clock step between tick() calls
 WORDS_PER_S = 2.5        # script lines carry only a start time; duration is estimated
 TAIL_S = 10.0            # keep ticking after the last line so the final turn can fire
 _WAIT_S = 180.0
-
-
-def _default_root() -> Path:
-    here = Path(__file__).resolve().parents[3]
-    return here if (here / "config" / "settings.yaml").exists() else Path.cwd()
 
 
 # -- input loading -----------------------------------------------------------------------
@@ -190,7 +185,7 @@ def run_replay(src: Path | list[Path], s: Settings, speed: Literal["fast", "real
 
     ``src`` is a script .json, a call folder, or ``[client.wav, engineer.wav]``.
     """
-    root = Path(root) if root is not None else _default_root()
+    root = Path(root) if root is not None else resource_root()
     if live_model:
         s = _with_live_model(s, live_model)  # before any I/O: a bad model never reaches Claude
     srcs = [Path(p) for p in (src if isinstance(src, list) else [src])]

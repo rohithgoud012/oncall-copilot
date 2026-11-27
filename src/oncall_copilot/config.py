@@ -2,11 +2,27 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.dataclasses import dataclass
+
+
+def resource_root() -> Path:
+    """Folder holding config/, prompts/, playbooks/, knowledge/ and samples/.
+
+    From source: the repo root (falls back to the cwd). Frozen: a copy beside the
+    exe if the user put one there (so tuning files are editable), else the bundle.
+    """
+    if getattr(sys, "frozen", False):
+        beside = Path(sys.executable).resolve().parent
+        if (beside / "config" / "settings.yaml").exists():
+            return beside
+        return Path(getattr(sys, "_MEIPASS", beside))
+    here = Path(__file__).resolve().parents[2]
+    return here if (here / "config" / "settings.yaml").exists() else Path.cwd()
 
 
 def _default_data_dir() -> Path:

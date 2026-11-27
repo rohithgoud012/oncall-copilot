@@ -3,18 +3,29 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Callable
 
 from oncall_copilot.config import Settings
 from oncall_copilot.stt import faster_whisper as _fw
 from oncall_copilot.stt import openvino_whisper as _ov
+from oncall_copilot.stt.acquire import acquire_whisper_model, is_ready
 from oncall_copilot.stt.base import Transcriber
 
-__all__ = ["Transcriber", "make_transcriber", "model_dir"]
+__all__ = ["Transcriber", "ensure_whisper_model", "make_transcriber", "model_dir"]
 _log = logging.getLogger(__name__)
 
 
 def model_dir(s: Settings) -> Path:
     return Path(s.paths.data_dir) / "models" / f"{s.stt.model}-ov"
+
+
+def ensure_whisper_model(
+    s: Settings, export: Callable[[str, Path], object] = acquire_whisper_model) -> Path:
+    """Return the model directory, fetching/exporting it first only if it is missing."""
+    d = model_dir(s)
+    if not is_ready(d):
+        export(s.stt.model, d)
+    return d
 
 
 def make_transcriber(s: Settings) -> Transcriber:
