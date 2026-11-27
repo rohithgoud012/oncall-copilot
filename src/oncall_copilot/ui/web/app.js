@@ -94,6 +94,10 @@ window.render = function (v) {
     return;
   }
 
+  // The ticket belongs to this call only: the next Start call must not resend it.
+  $("ticket-text").value = "";
+  $("ticket").open = false;
+
   const nowBase = Date.now() - v.timer_s * 1000;
   if (timerBase === null || Math.abs(nowBase - timerBase) > 1500) timerBase = nowBase;
   tick();
