@@ -276,3 +276,30 @@ def test_help_now_forces_turn_with_help_marker():
     env.guide.tick(2.1, True, True)
     assert env.guide.wait_idle()
     assert "[HELP]" in env.all_sent[0]
+
+
+def test_note_deep_rides_on_next_turn_only_and_never_triggers_one():
+    from oncall_copilot.brain.schemas import DeepReply
+    env = Env()
+    env.say(LONG)
+    env.guide.note_deep(DeepReply(
+        hypotheses=[{"text": "Expired service token " + "z" * 200}],
+        next_steps=["Rotate the token in the admin console"], ruled_out=["DNS"]))
+    env.guide.tick(env.t + 30, False, False)  # nothing new from the call: no turn
+    assert env.guide.wait_idle() and len(env.all_sent) == 1
+    env.say("We also changed the firewall rules on Friday afternoon")
+    deep = [ln for ln in env.all_sent[1].splitlines() if ln.startswith("[DEEP]")]
+    assert len(deep) == 1 and len(deep[0]) <= 200
+    assert deep[0].startswith("[DEEP] likely: Expired service token")
+    assert "next: Rotate the token" in deep[0] or len(deep[0]) == 200
+    env.say(LONG + " and once more")
+    assert "[DEEP]" not in env.all_sent[2]  # sent once
+
+
+def test_rotation_seed_includes_ticket():
+    env = Env()
+    env.guide.begin("INC-777 printers offline")
+    for i in range(26):
+        env.say(f"{LONG} number {i}")
+    resume = [m for m in env.all_sent if m.startswith("[RESUME]")]
+    assert resume and "INC-777" in resume[0]

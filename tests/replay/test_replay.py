@@ -176,3 +176,20 @@ def test_replay_gate_uses_settings(settings, tmp_path):
         assert rp.guide._gate._min_words == 3 and rp.guide._gate._phrases == ("roger that",)
     finally:
         rp.guide.end()
+
+
+def test_replay_forwards_deep_result_to_live_guide(settings, tmp_path):
+    from oncall_copilot.replay.cli import _Replayer
+    from oncall_copilot.brain.claude_cli import ClaudeCli
+    from oncall_copilot.brain.schemas import DeepReply
+    from oncall_copilot.brain.usage import UsageLog
+    rp = _Replayer(settings, ROOT, ClaudeCli(settings.claude.cli, UsageLog(tmp_path / "u.jsonl")),
+                   "fast")
+    try:
+        noted = []
+        rp.guide.note_deep = noted.append
+        r = DeepReply(hypotheses=[{"text": "Stale cache"}], next_steps=["Clear it"])
+        rp._on_deep_done(r)
+        assert noted == [r] and rp.cs.state.next_steps == ["Clear it"]
+    finally:
+        rp.guide.end()

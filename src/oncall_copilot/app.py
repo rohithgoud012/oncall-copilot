@@ -660,6 +660,9 @@ class App:
                 return
             cs.state.merge_deep(reply)
             self.model.apply_deep(reply)  # under the generation check
+            guide = self._guide
+        if guide is not None:
+            guide.note_deep(reply)  # later Haiku turns build on it (one compact line)
 
     # -- panel / hotkey actions --------------------------------------------------
     def help_now(self) -> None:

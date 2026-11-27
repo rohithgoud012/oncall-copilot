@@ -20,6 +20,13 @@ LIVE_SCHEMA = (
     '"needs_deeper":true|false}'
 )
 SEED_MAX = 1500
+DEEP_LINE_MAX = 200
+# Seed budgets in priority order (chars per section; the case part is capped at
+# _SEED_STATE_MAX so the last transcript lines always get the rest).
+_SEED_STATE_MAX = 1000
+_SEED_SECTIONS = (("type", 40), ("hypotheses", 260), ("ticket", 300), ("facts (newest first)", 300),
+                  ("next steps", 160), ("open questions", 200), ("ruled out", 120),
+                  ("asked", 120), ("done", 100))
 
 
 def _read(path: Path) -> str:
@@ -57,15 +64,21 @@ def _kb(snippets: Sequence[Snippet]) -> list[str]:
 
 
 def build_turn_message(new: Sequence[Segment], snippets: Sequence[Snippet],
-                       ticket_context: str = "", forced: bool = False) -> str:
+                       ticket_context: str = "", forced: bool = False, deep: str = "") -> str:
     lines: list[str] = []
     if ticket_context:
         lines.append(f"[TICKET] {ticket_context}")
     lines += [_line(s) for s in new]
+    if deep:
+        lines.append(deep)
     lines += _kb(snippets)
     if forced:
         lines.append("[HELP]")
     return "\n".join(lines)
+
+
+def _hyp_texts(state: CaseState) -> list[str]:
+    return [h.get("text", "") for h in state.hypotheses if h.get("text")]
 
 
 def _state_text(state: CaseState) -> str:
@@ -73,24 +86,79 @@ def _state_text(state: CaseState) -> str:
     if state.call_type:
         parts.append(f"type: {state.call_type}")
     for label, items in (("facts", state.facts), ("done", state.steps_done),
-                         ("open", state.open_questions), ("asked", state.asked)):
+                         ("open", state.open_questions), ("asked", state.asked),
+                         ("ruled out", state.ruled_out), ("next steps", state.next_steps)):
         if items:
             parts.append(f"{label}: " + "; ".join(items))
-    hyp = [h.get("text", "") for h in state.hypotheses if h.get("text")]
+    hyp = _hyp_texts(state)
     if hyp:
         parts.append("hypotheses: " + "; ".join(hyp))
     return "\n".join(parts)
 
 
-def build_seed_message(state: CaseState, last: Sequence[Segment]) -> str:
-    """Compact restart seed for a rotated live session (<= 1500 chars)."""
-    head = "[RESUME] Call in progress. Case so far:\n"
-    state_text = _state_text(state)[:800]
+def _fit(items: Sequence[str], budget: int) -> str:
+    """Join whole items in the given order while they fit; a too-long first item is cut."""
+    out = ""
+    for it in items:
+        it = " ".join(it.split())
+        if not it:
+            continue
+        cand = f"{out}; {it}" if out else it
+        if len(cand) > budget:
+            if not out:
+                out = it[:budget]
+            break
+        out = cand
+    return out
+
+
+def build_seed_message(state: CaseState, last: Sequence[Segment], ticket: str = "") -> str:
+    """Compact restart seed for a rotated live session (<= 1500 chars).
+
+    Each section has its own budget, in priority order: hypotheses, ticket, newest facts,
+    the latest deep next steps, open questions, ruled-out causes, asked, done. The last
+    transcript lines fill what is left."""
+    content = {
+        "type": [state.call_type or ""],
+        "hypotheses": _hyp_texts(state),
+        "ticket": [ticket],
+        "facts (newest first)": list(reversed(state.facts)),
+        "next steps": state.next_steps,
+        "open questions": list(reversed(state.open_questions)),
+        "ruled out": list(reversed(state.ruled_out)),
+        "asked": list(reversed(state.asked)),
+        "done": list(reversed(state.steps_done)),
+    }
+    head = "[RESUME] Call in progress. Case so far:"
+    lines: list[str] = []
+    used = 0
+    for label, budget in _SEED_SECTIONS:
+        text = _fit(content[label], budget)
+        if not text:
+            continue
+        line = f"{label}: {text}"
+        if used + len(line) + 1 > _SEED_STATE_MAX:
+            continue  # a lower-priority section may still fit
+        lines.append(line)
+        used += len(line) + 1
+    body = "\n".join([head, *lines])
     tail = [_line(s)[:200] for s in last][-6:]
-    while tail and len(head) + len(state_text) + 1 + len("\n".join(tail)) > SEED_MAX:
+    while tail and len(body) + 1 + len("\n".join(tail)) > SEED_MAX:
         tail.pop(0)
-    msg = head + state_text + ("\n" + "\n".join(tail) if tail else "")
+    msg = body + ("\n" + "\n".join(tail) if tail else "")
     return msg[:SEED_MAX]
+
+
+def build_deep_line(hypotheses: Sequence[str], next_steps: Sequence[str]) -> str:
+    """One compact line that tells the live session what the deep analysis found."""
+    if not hypotheses and not next_steps:
+        return ""
+    parts = []
+    if hypotheses:
+        parts.append(f"likely: {hypotheses[0]}")
+    if next_steps:
+        parts.append(f"next: {next_steps[0]}")
+    return ("[DEEP] " + "; ".join(parts))[:DEEP_LINE_MAX]
 
 
 def build_deep_prompt(state: CaseState, last20: Sequence[Segment], snippets: Sequence[Snippet]) -> str:
@@ -101,4 +169,4 @@ def build_deep_prompt(state: CaseState, last20: Sequence[Segment], snippets: Seq
 
 
 __all__ = ["build_live_system", "build_report_system", "build_turn_message", "build_seed_message", "build_deep_prompt",
-           "LIVE_SCHEMA"]
+           "build_deep_line", "LIVE_SCHEMA"]

@@ -37,3 +37,32 @@ def test_merge_deep_replaces_hypotheses():
                            next_steps=["restart"], ruled_out=["dns"]))
     assert [h["text"] for h in s.hypotheses] == ["new"]
     assert s.steps_done == ["x"]
+
+
+def test_merge_deep_keeps_next_steps_and_ruled_out_out_of_facts():
+    s = CaseState(facts=["prod only"])
+    s.merge_deep(DeepReply(hypotheses=[{"text": "stale cache"}],
+                           next_steps=[f"step {i}" for i in range(5)],
+                           ruled_out=["dns", "licence"]))
+    assert s.facts == ["prod only"]  # ruled-out items are not facts
+    assert s.ruled_out == ["dns", "licence"]
+    assert s.next_steps == ["step 0", "step 1", "step 2"]  # capped
+    s.merge_deep(DeepReply(hypotheses=[], next_steps=["only this"], ruled_out=["proxy"] + ["dns"]))
+    assert s.next_steps == ["only this"]  # latest analysis replaces the steps
+    assert s.ruled_out == ["dns", "licence", "proxy"]  # accumulated, deduped
+
+
+def test_ruled_out_capped():
+    s = CaseState()
+    for i in range(12):
+        s.merge_deep(DeepReply(ruled_out=[f"cause {i}"]))
+    assert len(s.ruled_out) == 8 and s.ruled_out[-1] == "cause 11"
+
+
+def test_open_questions_capped_to_newest_five():
+    s = CaseState()
+    for i in range(10):
+        s.merge_live(LiveReply(chg=1, next=NextAction(kind="ask", text=f"question {i}?"),
+                               alt=[f"alt {i}?"]))
+    assert len(s.open_questions) == 5
+    assert s.open_questions[-1] == "alt 9?" and "question 0?" not in s.open_questions

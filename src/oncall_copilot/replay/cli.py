@@ -134,6 +134,7 @@ class _Replayer:
     def _on_deep_done(self, r: DeepReply) -> None:
         with self.state_lock:
             self.cs.state.merge_deep(r)
+        self.guide.note_deep(r)  # same as the app: the next live turn carries a [DEEP] line
         hyp = "; ".join(h.text for h in r.hypotheses) or "-"
         self._log("DEEP", f"{hyp} / STEPS: {'; '.join(r.next_steps) or '-'}")
 

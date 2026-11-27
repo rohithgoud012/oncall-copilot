@@ -14,8 +14,8 @@ from dataclasses import dataclass, field, replace
 from oncall_copilot.brain.claude_cli import CallResult, LiveSession
 from oncall_copilot.brain.gates import TurnGate
 from oncall_copilot.brain.health import HealthStatus, Level
-from oncall_copilot.brain.prompts import build_seed_message, build_turn_message
-from oncall_copilot.brain.schemas import LiveReply, NextAction, parse_live_reply
+from oncall_copilot.brain.prompts import build_deep_line, build_seed_message, build_turn_message
+from oncall_copilot.brain.schemas import DeepReply, LiveReply, NextAction, parse_live_reply
 from oncall_copilot.config import Settings
 from oncall_copilot.kb.base import KnowledgeSource, SentTracker, Snippet
 from oncall_copilot.session.models import CaseState, Segment
@@ -71,6 +71,8 @@ class LiveGuide:
         self._pending: list[Segment] = []   # not yet sent to Claude
         self._history: list[Segment] = []   # already sent
         self._recent_client: list[str] = []
+        self._deep_note = ""                # one [DEEP] line for the next turn
+        self._ticket = ""                   # for the rotation seed
         self._inflight = False
         self._forced = False
         self._ended = False
@@ -85,6 +87,7 @@ class LiveGuide:
 
     def begin(self, ticket_context: str) -> bool:
         """Start the session and send the pre-warm turn. False means run transcript-only."""
+        self._ticket = ticket_context[:_TICKET_MAX]
         gen = self.generation
         return bool(self._submit(lambda: self._begin(ticket_context, gen)).result())
 
@@ -94,6 +97,14 @@ class LiveGuide:
             if seg.speaker == "client":
                 self._recent_client = (self._recent_client + [seg.text])[-3:]
         self._gate.note_client_segment(seg)
+
+    def note_deep(self, reply: DeepReply) -> None:
+        """Queue one compact line about a deep analysis for the next turn. It never
+        triggers a turn by itself; a newer analysis replaces an unsent one."""
+        line = build_deep_line([h.text for h in reply.hypotheses], reply.next_steps)
+        if line:
+            with self._lock:
+                self._deep_note = line
 
     def tick(self, now: float, engineer_speaking: bool, client_speaking: bool) -> None:
         if self._ended or self.paused or self._inflight:
@@ -200,7 +211,7 @@ class LiveGuide:
         with self._lock:
             last = list(self._history[-6:])
         with self._state_lock:
-            return build_seed_message(self.state, last)
+            return build_seed_message(self.state, last, self._ticket)
 
     def _begin(self, ticket: str, gen: int) -> bool:
         sess = self._new_session()
@@ -220,11 +231,12 @@ class LiveGuide:
             seed = self._seed()  # history before this turn's new lines
             with self._lock:
                 new, self._pending = self._pending, []
+                deep, self._deep_note = self._deep_note, ""
             sess, fresh = self._session, False
             if sess is None or not sess.alive or sess.turns >= self._s.gates.rotation_turns:
                 sess, fresh = self._new_session(), True  # rotation (or dead session)
             # snippets are chosen after any rotation: the sent-tracker is per session
-            body = self._body(new, self._kb_snippets(), forced)
+            body = self._body(new, self._kb_snippets(), forced, deep)
             with self._lock:
                 self._history.extend(new)
                 del self._history[:-50]
@@ -303,10 +315,10 @@ class LiveGuide:
         return [replace(sn, text=sn.text[:_SNIPPET_MAX]) for sn in fresh]
 
     @staticmethod
-    def _body(new: list[Segment], snips: list[Snippet], forced: bool) -> str:
+    def _body(new: list[Segment], snips: list[Snippet], forced: bool, deep: str = "") -> str:
         segs = [replace(sg, text=sg.text[:_LINE_MAX]) for sg in new]
-        body = build_turn_message(segs, snips, forced=forced)
+        body = build_turn_message(segs, snips, forced=forced, deep=deep)
         while len(body) > _BODY_MAX and len(segs) > 1:
             segs.pop(0)  # drop oldest lines first
-            body = build_turn_message(segs, snips, forced=forced)
+            body = build_turn_message(segs, snips, forced=forced, deep=deep)
         return body[:_BODY_MAX]

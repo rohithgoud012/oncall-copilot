@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from oncall_copilot.brain.claude_cli import ClaudeCli
 from oncall_copilot.brain.schemas import Report, parse_model
 from oncall_copilot.config import Settings
-from oncall_copilot.session.models import CallSession, CaseState, Segment
+from oncall_copilot.session.models import OPEN_QUESTIONS_MAX, CallSession, CaseState, Segment
 from oncall_copilot.session.store import CallStore
 
 # Whole words only, so "likely", "umbrella" and "unhappy" survive.
@@ -45,12 +45,16 @@ def compact_transcript(segs: Sequence[Segment]) -> str:
 
 
 def _state_text(state: CaseState) -> str:
-    """Facts, steps, hypotheses and open questions. Guidance history (`asked`) is excluded."""
+    """Facts, steps, ruled-out causes, hypotheses and the newest open questions.
+
+    Guidance history is excluded: `asked`, the deep analysis' suggested `next_steps`, and
+    open questions beyond the newest OPEN_QUESTIONS_MAX (the state already caps them)."""
     parts = []
     if state.call_type:
         parts.append(f"type: {state.call_type}")
     for label, items in (("facts", state.facts), ("steps done", state.steps_done),
-                         ("open questions", state.open_questions)):
+                         ("ruled out", state.ruled_out),
+                         ("open questions", state.open_questions[-OPEN_QUESTIONS_MAX:])):
         if items:
             parts.append(f"{label}: " + "; ".join(items))
     hyp = [h.get("text", "") for h in state.hypotheses if h.get("text")]

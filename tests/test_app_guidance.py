@@ -249,7 +249,8 @@ def test_state_mutations_serialized_under_app_lock(tmp_path):
     facts = cs.state.facts
     assert len(facts) == len(set(f.lower() for f in facts))
     assert {f"live fact {i}" for i in range(n)} <= set(facts)
-    assert {f"ruled out: thing {i}" for i in range(n)} <= set(facts)
+    assert not any(f.startswith("ruled out:") for f in facts)  # kept in their own capped list
+    assert cs.state.ruled_out == [f"thing {i}" for i in range(n - 8, n)]
     assert len(cs.state.asked) == len({a.lower() for a in cs.state.asked})
     app.end_call()
 
@@ -299,4 +300,15 @@ def test_red_auth_at_start_updates_status_dot_and_fix(tmp_path):
     v = app.model.to_view()
     assert v["status"]["text"] == "Not signed in to Claude" and v["transcript_only"] is True
     assert env.sessions == []
+    app.end_call()
+
+
+def test_deep_result_reaches_the_next_haiku_turn(tmp_path):
+    env = Env()
+    app = make_app(tmp_path, env)
+    start(app)
+    assert wait_for(lambda: app.model.to_view()["drawer"]["troubleshooting"]["likely"] == "Stale cache")
+    assert not any("[DEEP]" in m for m in env.sent)
+    app.help_now()  # next turn carries the compact deep line
+    assert wait_for(lambda: any("[DEEP] likely: Stale cache; next: Clear it" in m for m in env.sent))
     app.end_call()

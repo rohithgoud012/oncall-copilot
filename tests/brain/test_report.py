@@ -170,3 +170,17 @@ def test_retry_pending_counts_only_successes(tmp_path):
     assert retry_pending(store, ReportGenerator(cli, _settings(), SYSTEM)) == 0
     assert set(store.pending_reports()) == {a.call_id, b.call_id}
     assert len(cli.prompts) == 2
+
+
+def test_report_input_has_ruled_out_and_capped_open_questions_but_no_deep_suggestions(tmp_path):
+    store = CallStore(tmp_path)
+    state = CaseState(facts=["Error 503"], ruled_out=["DNS outage"],
+                      next_steps=["DEEP-SUGGESTED-STEP"],
+                      open_questions=[f"Question {i}?" for i in range(9)])
+    cs = _call(store, [_seg("client", "checkout is down")], state=state)
+    cli = RecordingCli()
+    ReportGenerator(cli, _settings(), SYSTEM).generate(cs)
+    prompt = cli.prompts[0]
+    assert "ruled out: DNS outage" in prompt
+    assert "DEEP-SUGGESTED-STEP" not in prompt  # guidance, not a call fact
+    assert "Question 8?" in prompt and "Question 3?" not in prompt  # newest five only

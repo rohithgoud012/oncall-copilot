@@ -91,3 +91,36 @@ def test_report_system_fills_profile_and_is_static(tmp_path):
     assert a == build_report_system(root)
     assert ENGINEER_NAME in a and "{engineer_profile}" not in a
     assert "client_email" in a
+
+
+def test_seed_keeps_hypotheses_newest_facts_and_ticket():
+    st = CaseState(call_type="troubleshooting",
+                   facts=[f"fact {i:02d} about the sync" for i in range(30)],
+                   hypotheses=[{"text": "Expired service token"}, {"text": "Proxy blocks port"}],
+                   open_questions=[f"open question {i}?" for i in range(5)],
+                   next_steps=["Rotate the token"], ruled_out=["DNS"])
+    segs = [seg("client", "word " * 30) for _ in range(6)] + [seg("engineer", "LAST LINE")]
+    m = build_seed_message(st, segs, ticket="INC-4242 nightly sync to SAP fails " + "x" * 600)
+    assert len(m) <= 1500
+    assert "Expired service token" in m and "Proxy blocks port" in m
+    assert "fact 29 about the sync" in m  # newest fact survives
+    assert "INC-4242" in m and "x" * 400 not in m  # ticket kept, but capped
+    assert "open question 4?" in m and "Rotate the token" in m and "DNS" in m
+    assert "E: LAST LINE" in m
+    # hypotheses come before facts
+    assert m.index("Expired service token") < m.index("fact 29")
+
+
+def test_seed_bounded_with_everything_full():
+    st = big()
+    st.next_steps = ["n" * 160] * 3
+    st.ruled_out = ["r" * 160] * 8
+    st.asked = ["a" * 90] * 30
+    segs = [seg("client", "word " * 60) for _ in range(30)]
+    m = build_seed_message(st, segs, ticket="t" * 3000)
+    assert len(m) <= 1500 and "h" * 80 in m
+
+
+def test_turn_message_carries_deep_line():
+    m = build_turn_message([seg("client", "hi")], [], deep="[DEEP] likely: x; next: y")
+    assert m.splitlines() == ["C: hi", "[DEEP] likely: x; next: y"]

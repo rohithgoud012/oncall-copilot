@@ -11,6 +11,9 @@ if TYPE_CHECKING:  # avoid a session -> brain import cycle; duck-typed at runtim
     from oncall_copilot.brain.schemas import DeepReply, LiveReply
 
 Speaker = Literal["client", "engineer"]
+OPEN_QUESTIONS_MAX = 5  # newest suggested questions not yet asked (seed + report)
+NEXT_STEPS_MAX = 3      # from the latest deep analysis
+RULED_OUT_MAX = 8
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,8 @@ class CaseState(BaseModel):
     steps_done: list[str] = Field(default_factory=list)
     open_questions: list[str] = Field(default_factory=list)
     asked: list[str] = Field(default_factory=list)
+    next_steps: list[str] = Field(default_factory=list)  # latest deep analysis only
+    ruled_out: list[str] = Field(default_factory=list)
 
     @staticmethod
     def _norm(s: str) -> str:
@@ -56,11 +61,15 @@ class CaseState(BaseModel):
         asked = {self._norm(x) for x in self.asked}
         qs = ([r.next.text] if r.next and r.next.kind == "ask" else []) + list(r.alt)
         self._add_unique(self.open_questions, [q for q in qs if self._norm(q) not in asked])
+        del self.open_questions[:-OPEN_QUESTIONS_MAX]  # bounded: not a guidance history
 
     def merge_deep(self, r: "DeepReply") -> None:
-        """Replace hypotheses with the deep analysis; record ruled-out items as facts."""
+        """Replace hypotheses and next steps with the deep analysis; accumulate ruled-out
+        causes in their own (capped) list, never as facts."""
         self.hypotheses = [h.model_dump() for h in r.hypotheses]
-        self._add_unique(self.facts, [f"ruled out: {x}" for x in r.ruled_out])
+        self.next_steps = [x.strip() for x in r.next_steps if x.strip()][:NEXT_STEPS_MAX]
+        self._add_unique(self.ruled_out, r.ruled_out)
+        del self.ruled_out[:-RULED_OUT_MAX]
 
     def mark_asked(self, q: str) -> None:
         k = self._norm(q)
