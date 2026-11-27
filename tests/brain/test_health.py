@@ -69,11 +69,18 @@ def test_idle_check_uses_no_tokens(make_cli, argv_log):
     seen = []
     mon = HealthMonitor(make_cli(), load_settings(ROOT), seen.append, interval_s=0.1)
     mon.start_idle()
-    time.sleep(0.35)
+
+    def argvs():
+        return [e["argv"] for e in read_jsonl(argv_log)] if argv_log.exists() else []
+
+    # poll instead of a fixed sleep: each check spawns two subprocesses
+    deadline = time.monotonic() + 15
+    while not (seen and any(a[:2] == ["auth", "status"] for a in argvs())):
+        assert time.monotonic() < deadline, "idle check never ran"
+        time.sleep(0.05)
     mon.stop()
-    argvs = [e["argv"] for e in read_jsonl(argv_log)]
-    assert any(a[:2] == ["auth", "status"] for a in argvs)
-    assert not any("-p" in a for a in argvs)
+    assert any(a[:2] == ["auth", "status"] for a in argvs())
+    assert not any("-p" in a for a in argvs())
     assert len(seen) == 1  # on_change only fires on change
 
 
@@ -86,3 +93,4 @@ def test_report_notifies_on_change_only(make_cli):
     mon.report(ok)
     mon.report(bad)
     assert [x.level for x in seen] == [Level.GREEN, Level.RED]
+
