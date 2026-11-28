@@ -285,6 +285,18 @@ def test_two_kinds_in_flight_oldest_first_end_removes_own():
     assert [b["kind"] for b in m.to_view()["claude"]["busy"]] == ["deep"]
 
 
+def test_saw_only_takes_tokens_from_its_own_call():
+    m, c = clocked()
+    m.claude_activity(ClaudeActivity("answer", "start", "haiku", sent="a"))
+    m.claude_activity(ClaudeActivity("deep", "start", "sonnet", sent="d"))
+    m.claude_activity(ClaudeActivity("deep", "end", "sonnet", usage=Usage(
+        input_tokens=5, cache_read=10, output_tokens=7, wall_ms=9000)))
+    m.claude_activity(ClaudeActivity("answer", "end", "haiku", usage=Usage(
+        input_tokens=1, cache_read=2, output_tokens=3, wall_ms=1000)))
+    s = m.to_view()["saw"]
+    assert (s["text"], s["model"], s["input_tokens"], s["output_tokens"], s["wall_s"]) == ("d", "sonnet", 15, 7, 9.0)
+
+
 def test_connect_activity_does_not_touch_saw():
     m, c = clocked()
     m.claude_activity(ClaudeActivity("connect", "start", "haiku"))

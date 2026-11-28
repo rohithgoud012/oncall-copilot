@@ -54,6 +54,7 @@ class PanelModel:
         self._busy: dict[str, dict] = {}  # kind -> {model, started}; insertion order = oldest first
         self._last: dict | None = None
         self._saw: dict | None = None
+        self._saw_kind = ""
         self._deeper_hint = False
         self._lag_s = 0.0
 
@@ -204,6 +205,7 @@ class PanelModel:
                 self._busy.pop(a.kind, None)
                 self._busy[a.kind] = {"model": a.model, "started": self._clock()}
                 if a.kind in ("answer", "deep"):
+                    self._saw_kind = a.kind
                     self._saw = {"text": a.sent, "model": a.model, "input_tokens": 0,
                                  "cached_tokens": 0, "output_tokens": 0, "wall_s": 0.0}
                 if a.kind == "deep":
@@ -213,7 +215,7 @@ class PanelModel:
                 u = a.usage
                 wall_s = round(u.wall_ms / 1000, 2) if u else 0.0
                 self._last = {"kind": a.kind, "ok": a.ok, "wall_s": wall_s}
-                if u and a.kind in ("answer", "deep") and self._saw is not None:
+                if u and self._saw is not None and a.kind == self._saw_kind:
                     self._saw.update(
                         input_tokens=u.input_tokens + u.cache_read + u.cache_creation,
                         cached_tokens=u.cache_read, output_tokens=u.output_tokens, wall_s=wall_s)
