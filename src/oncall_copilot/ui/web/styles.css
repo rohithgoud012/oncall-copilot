@@ -90,7 +90,6 @@ main { flex: 1; padding: 18px 16px; overflow: hidden; }
 .overlay { position: absolute; right: 8px; top: 8px; }
 #next-block { font-size: 13px; color: #cfd6dd; }
 #cue { color: var(--amber); font-size: 13px; }
-#cue::before { content: "A0  "; }
 .saw { font-size: 11px; color: var(--muted); border: 1px dashed #333; border-radius: 4px; padding: 6px; white-space: pre-line; }
 #saw-meta { margin-top: 4px; }
 .btn.wide { width: 100%; font-weight: 600; margin-top: 4px; }
