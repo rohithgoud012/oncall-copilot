@@ -1,6 +1,6 @@
 # OnCall Copilot
 
-Windows desktop side panel that listens to an on-call support call (local Whisper transcription)
+Windows desktop side panel that listens to an on-call support call (local streaming transcription)
 and suggests what to say next via the Claude Code CLI (subscription login, no API keys).
 
 ## Install
@@ -27,12 +27,20 @@ Windows build (one folder, `dist/oncall-copilot/oncall-copilot.exe`):
 
     .venv/Scripts/python -m PyInstaller oncall_copilot.spec --noconfirm
 
+## Using the panel
+
+Guidance is on demand: press the **Answer** button or the hotkey (`ui.hotkey`, default
+Ctrl+Shift+Space) to send what has been said so far, including words still being spoken, and get
+a suggested reply. Set `gates.auto_answer: true` to also answer automatically after each client
+question. **Think deeper** runs a Sonnet troubleshooting analysis.
+
 ## First run
 
 The speech model is not bundled. On first run the panel shows "Preparing speech model..." while
-the pre-converted OpenVINO Whisper model (`OpenVINO/whisper-small.en-int8-ov`) is downloaded into
-`%APPDATA%/OnCallCopilot/models` (internet needed once). If that fails and faster-whisper is
-available the cue reads "Speech model unavailable - using CPU fallback". Run
+the sherpa-onnx streaming model `sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25`
+is downloaded from the sherpa-onnx GitHub releases into `%APPDATA%/OnCallCopilot/models` (internet
+needed once). If that fails the cue reads "Speech model unavailable" and the call has no
+transcript. Run
 `oncall-copilot health` to check the Claude connection (GREEN = ready). Calls, logs
 (`oncall.log`) and usage live in `%APPDATA%/OnCallCopilot`.
 
@@ -41,7 +49,7 @@ available the cue reads "Speech model unavailable - using CPU fallback". Run
 Edit these and restart (no rebuild when running from source):
 
 - `config/engineer.yaml` - who you are and how you work
-- `config/settings.yaml`, `config/vocabulary.txt` - models, gates, timers, speech vocabulary hints
+- `config/settings.yaml` - models, speech, gates, timers
 - `playbooks/` - per-situation guidance; `prompts/` - live, deep and report prompts
 - `knowledge/` - your own notes/PDFs, searched locally per turn
 
@@ -53,11 +61,9 @@ next to `oncall-copilot.exe` (a `config/settings.yaml` beside the exe makes it u
 
 - `onnxruntime` is pinned `<1.21`: newer builds fail to load on the target Windows 10 machine.
 - An old `msvcp140.dll` (Anaconda, or bundled with other software) shadows the System32 one and
-  crashes OpenVINO. The app loads System32's MSVC runtime before anything else, and the build
-  excludes the bundled copies. Keep the Visual C++ Redistributable current.
-- OpenVINO telemetry is opted out before OpenVINO is imported; this writes a consent file under
-  `%LOCALAPPDATA%/Intel Corporation/openvino_telemetry`, so it applies user-wide to all OpenVINO apps.
-- OpenVINO GPU compile writes `kernel.errors.txt` to the working directory; the app runs from its data folder.
+  crashes native libraries (onnxruntime, sherpa-onnx). The app loads System32's MSVC runtime
+  before anything else, and the build excludes the bundled copies. Keep the Visual C++
+  Redistributable current.
 
 ## Replay and usage
 
@@ -70,7 +76,8 @@ script, a saved call folder or a WAV pair, without a live call:
     oncall-copilot usage [--log PATH]      # per-purpose token table (default: <data_dir>/usage.jsonl)
 
 Scripts are `[{"t": seconds, "speaker": "client"|"engineer", "text": "..."}]` (see `samples/`).
-`fast` (default) uses a virtual clock with no sleeping; `realtime` paces at call speed.
+Replay presses Answer for you whenever the turn gate says a reply is due, so it works with
+`auto_answer: false`. `fast` (default) uses a virtual clock with no sleeping; `realtime` paces at call speed.
 Output is `replay-<name>-<YYYYmmdd-HHMMSS>.md` in `--out-dir` (default `<data_dir>/replays`) with a
 `[mm:ss] SAY: ... / NEXT: ...` timeline, the report, and a "Tokens" table for that replay only
 (its own `.usage.jsonl` sits next to it). Replays cost real subscription tokens.

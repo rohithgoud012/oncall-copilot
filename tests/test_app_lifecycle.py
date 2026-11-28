@@ -7,7 +7,7 @@ from oncall_copilot.audio.capture import WavFileSource
 from oncall_copilot.brain.health import HealthStatus, Level
 from oncall_copilot.config import load_settings
 from oncall_copilot.session.store import CallStore
-from tests.audio.test_pipeline import EnergyDetector, write_wav
+from tests.fakes.audio import EnergyDetector, write_wav
 from tests.fakes.fake_speech import ScriptedEngine
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]

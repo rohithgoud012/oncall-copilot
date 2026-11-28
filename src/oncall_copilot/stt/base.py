@@ -1,16 +1,10 @@
-"""Speech interfaces: the streaming engine (new) and the legacy batch Transcriber."""
+"""Speech interfaces: the streaming engine and its streams."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
 import numpy as np
-
-
-class Transcriber(Protocol):
-    def transcribe(self, audio: np.ndarray, prompt_hint: str = "") -> str:
-        """Transcribe float32 mono 16 kHz audio; prompt_hint biases vocabulary."""
-        ...
 
 
 @dataclass(frozen=True)

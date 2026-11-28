@@ -18,7 +18,7 @@ def _copy_with(tmp_path, mutate):
 
 def test_defaults_match_spec(tmp_path):
     s = load_settings(PROJECT_ROOT)
-    assert s.vad.silence_ms == 600 and s.vad.max_utterance_ms == 15000
+    assert s.vad.threshold == 0.5
     assert s.gates.min_words == 4 and s.gates.min_gap_s == 6 and s.gates.quiet_s == 1.0
     assert s.gates.rotation_turns == 25 and s.gates.deep_cooldown_s == 60
     st = s.claude.stages
@@ -31,9 +31,7 @@ def test_defaults_match_spec(tmp_path):
     assert s.timers.idle_auth_check_s == 600 and s.timers.offline_recheck_s == 30
     assert s.timers.end_call_suggest_s == 45
     assert s.audio.keep_audio is False
-    # CPU by default: measured faster than this laptop's iGPU (GPU stays a setting)
-    assert s.stt.device == "CPU"
-    assert s.stt.fallback_device == "CPU"
+    assert s.stt.backend == "sherpa_streaming"
     assert s.paths.data_dir.name == "OnCallCopilot"
 
 
@@ -90,3 +88,17 @@ def test_defaults_for_streaming_and_manual_answer():
     assert s.stt.endpoint_silence_s == 1.0 and s.stt.max_line_s == 20.0 and s.stt.num_threads == 2
     assert s.gates.auto_answer is False
     assert s.ui.width == 900
+
+
+@pytest.mark.parametrize("section,key", [("stt", "device"), ("stt", "fallback_device"),
+                                         ("vad", "silence_ms"), ("vad", "max_utterance_ms")])
+def test_old_whisper_keys_rejected(tmp_path, section, key):
+    _copy_with(tmp_path, lambda d: d[section].__setitem__(key, "CPU"))
+    with pytest.raises(ValidationError):
+        load_settings(tmp_path)
+
+
+def test_openvino_backend_rejected(tmp_path):
+    _copy_with(tmp_path, lambda d: d["stt"].__setitem__("backend", "openvino"))
+    with pytest.raises(ValidationError):
+        load_settings(tmp_path)

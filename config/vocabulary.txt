@@ -1,3 +1,0 @@
-ExampleProduct
-ERR_SYNC_TIMEOUT
-ExampleService

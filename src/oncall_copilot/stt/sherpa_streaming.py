@@ -24,7 +24,7 @@ def _sentence_case(text: str) -> str:
 class SherpaEngine:
     def __init__(self, model_dir: Path, endpoint_silence_s: float, max_line_s: float,
                  num_threads: int = 2) -> None:
-        import sherpa_onnx  # lazy: loading it before OpenVINO Whisper crashes Whisper's load
+        import sherpa_onnx  # lazy: the native library loads only when an engine is built
 
         f = model_files(model_dir)
         # One recogniser shared by several streams is safe to decode from two threads (Task 1 spike).

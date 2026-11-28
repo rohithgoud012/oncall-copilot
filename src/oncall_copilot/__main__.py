@@ -7,10 +7,10 @@ import os
 import sys
 from pathlib import Path
 
-# Must run before soxr/onnxruntime load an older msvcp140.dll (crashes OpenVINO later).
-from oncall_copilot.stt.openvino_whisper import _preload_system_vc_runtime
+# Must run before soxr/onnxruntime/sherpa-onnx load an older msvcp140.dll.
+from oncall_copilot._vcruntime import preload_system_vc_runtime
 
-_preload_system_vc_runtime()
+preload_system_vc_runtime()
 
 from oncall_copilot.config import Settings, load_settings, resource_root  # noqa: E402
 
@@ -50,7 +50,6 @@ def cmd_run(root: Path) -> int:
     s = load_settings(root)
     data_dir = Path(s.paths.data_dir)
     _setup_logging(data_dir)
-    # OpenVINO's GPU compile can drop kernel.errors.txt into the cwd.
     os.chdir(data_dir)
     from oncall_copilot.stt.acquire import acquire_sherpa_model
 

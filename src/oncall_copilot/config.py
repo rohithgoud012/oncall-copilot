@@ -61,19 +61,14 @@ class AudioCfg(_Strict):
 
 class VadCfg(_Strict):
     threshold: float = 0.5
-    silence_ms: int = 600
-    max_utterance_ms: int = 15000
 
 
 class SttCfg(_Strict):
-    backend: Literal["sherpa_streaming", "openvino"] = "sherpa_streaming"
+    backend: Literal["sherpa_streaming"] = "sherpa_streaming"
     model: str = "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25"
     endpoint_silence_s: float = 1.0
     max_line_s: float = 20.0
     num_threads: int = 2
-    # legacy Whisper settings, unused by the streaming engine
-    device: str = "CPU"
-    fallback_device: str = "CPU"
 
 
 class ClaudeCfg(_Strict):
@@ -135,12 +130,3 @@ def load_settings(root: Path) -> Settings:
     """Load ``<root>/config/settings.yaml``."""
     text = (Path(root) / "config" / "settings.yaml").read_text(encoding="utf-8")
     return Settings.model_validate(yaml.safe_load(text) or {})
-
-
-def load_vocabulary(root: Path) -> str:
-    """The speech-to-text vocabulary hint from ``<root>/config/vocabulary.txt`` ('' if absent)."""
-    try:
-        lines = (Path(root) / "config" / "vocabulary.txt").read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return ""
-    return ", ".join(w.strip() for w in lines if w.strip() and not w.startswith("#"))

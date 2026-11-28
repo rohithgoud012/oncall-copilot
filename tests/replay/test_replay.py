@@ -34,7 +34,6 @@ def settings(monkeypatch, tmp_path):
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "json:" + PAYLOAD)
     monkeypatch.setenv("FAKE_CLAUDE_ARGV_LOG", str(tmp_path / "argv.jsonl"))
     s = load_settings(ROOT)
-    s.gates.auto_answer = True
     s.claude.cli = [sys.executable, str(FAKE)]
     return s
 
@@ -146,23 +145,53 @@ def test_kb_error_does_not_kill_replay(settings, tmp_path, monkeypatch):
     assert calls["n"] == 1
 
 
-def test_wav_replay_passes_vocabulary_hint(settings, tmp_path, monkeypatch):
-    from oncall_copilot.replay import cli as rcli
-    from tests.audio.test_pipeline import EnergyDetector, FakeTranscriber, write_wav
+def _wav_pair(tmp_path):
+    from tests.fakes.fake_speech import tone_wav
+    client = tone_wav(tmp_path / "c.wav", [(0.3, 2.5), (0.0, 1.0), (0.4, 2.5), (0.0, 1.5)])
+    eng = tone_wav(tmp_path / "e.wav", [(0.0, 2.8), (0.6, 2.5), (0.0, 1.5)])
+    return client, eng
 
-    (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "vocabulary.txt").write_text("# c\nAcmeSync\nKerberos\n", encoding="utf-8")
-    tr = FakeTranscriber({0.3: "my sync is failing since this morning please help"})
-    monkeypatch.setattr(rcli, "make_transcriber", lambda _s: tr)
+
+ENGINE_LINES = {0.3: "my sync has been failing since this morning",
+                0.4: "it says the folder is locked by another process",
+                0.6: "let me check the logs on your account now"}
+
+
+def test_transcribe_wavs_uses_streaming_engine(tmp_path, monkeypatch):
+    from oncall_copilot.replay import cli as rcli
+    from tests.fakes.audio import EnergyDetector
+    from tests.fakes.fake_speech import ScriptedEngine
+
     monkeypatch.setattr(rcli, "SileroDetector", lambda _t: EnergyDetector())
-    client = write_wav(tmp_path / "c.wav", [(1.0, 0.3), (3.0, 0.0)])
-    eng = write_wav(tmp_path / "e.wav", [(4.0, 0.0)])
-    segs = rcli.transcribe_wavs(client, eng, settings, rcli.load_vocabulary(tmp_path))
-    assert segs and tr.hints and all(h == "AcmeSync, Kerberos" for h in tr.hints)
-    # and run_replay itself loads the hint from root
-    tr.hints.clear()
-    rcli.run_replay([client, eng], settings, "fast", None, tmp_path / "out", root=ROOT)
-    assert tr.hints and all(h == rcli.load_vocabulary(ROOT) for h in tr.hints)
+    client, eng = _wav_pair(tmp_path)
+    segs = rcli.transcribe_wavs(client, eng, load_settings(ROOT), ScriptedEngine(ENGINE_LINES))
+    assert [(g.speaker, g.text) for g in segs if g.speaker == "client"] == [
+        ("client", ENGINE_LINES[0.3]), ("client", ENGINE_LINES[0.4])]
+    assert [g.text for g in segs if g.speaker == "engineer"] == [ENGINE_LINES[0.6]]
+    client_segs = [g for g in segs if g.speaker == "client"]
+    assert client_segs[0].end <= client_segs[1].start + 0.1
+
+
+def test_wav_replay_runs_through_streaming_engine(settings, tmp_path, monkeypatch):
+    from oncall_copilot.replay import cli as rcli
+    from tests.fakes.audio import EnergyDetector
+    from tests.fakes.fake_speech import ScriptedEngine
+
+    monkeypatch.setattr(rcli, "SileroDetector", lambda _t: EnergyDetector())
+    monkeypatch.setattr(rcli, "make_engine", lambda _s: ScriptedEngine(ENGINE_LINES))
+    client, eng = _wav_pair(tmp_path)
+    out = run_replay([client, eng], settings, "fast", None, tmp_path / "out", root=ROOT)
+    assert "Lines: 3" in out.read_text(encoding="utf-8")
+
+
+def test_replay_presses_answer_when_gate_ready(settings, tmp_path):
+    assert settings.gates.auto_answer is False
+    rows = [{"t": 0.0, "speaker": "client", "text": "My sync keeps failing since this morning, what should I do?"},
+            {"t": 30.0, "speaker": "client", "text": "It says the folder is locked by another process, is that normal?"}]
+    p = tmp_path / "two.json"
+    p.write_text(json.dumps(rows), encoding="utf-8")
+    text = run_replay(p, settings, "fast", None, tmp_path / "out", root=ROOT).read_text(encoding="utf-8")
+    assert len(re.findall(r"^\[\d\d:\d\d\] SAY: ", text, re.M)) == 2
 
 
 def test_replay_gate_uses_settings(settings, tmp_path):
@@ -174,7 +203,7 @@ def test_replay_gate_uses_settings(settings, tmp_path):
     rp = _Replayer(settings, ROOT, ClaudeCli(settings.claude.cli, UsageLog(tmp_path / "u.jsonl")),
                    "fast")
     try:
-        assert rp.guide._gate._min_words == 3 and rp.guide._gate._phrases == ("roger that",)
+        assert rp.gate._min_words == 3 and rp.gate._phrases == ("roger that",)
     finally:
         rp.guide.end()
 

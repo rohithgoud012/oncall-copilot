@@ -6,8 +6,7 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 root = Path(SPECPATH)
 datas, binaries, hiddenimports = [], [], []
-for pkg in ("openvino", "openvino_genai", "openvino_tokenizers", "openvino_telemetry",
-            "faster_whisper", "webview", "onnxruntime", "soxr", "pyaudiowpatch"):
+for pkg in ("sherpa_onnx", "webview", "onnxruntime", "soxr", "pyaudiowpatch"):
     try:
         d, b, h = collect_all(pkg)
     except Exception:
@@ -26,7 +25,7 @@ a = Analysis([str(root / "packaging" / "entry.py")], pathex=[str(root / "src")],
              excludes=["torch", "tensorboard", "matplotlib", "tkinter"])
 
 # The system MSVC runtime must come from System32 (entry.py preloads it); a stale
-# copy bundled next to the exe would shadow it and crash OpenVINO.
+# copy bundled next to the exe would shadow it and crash onnxruntime / sherpa-onnx.
 _VC = {"msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
 a.binaries = [b for b in a.binaries if Path(b[0]).name.lower() not in _VC]
 

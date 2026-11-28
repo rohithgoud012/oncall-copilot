@@ -26,15 +26,9 @@ Deferred minor findings from per-task and final reviews (the final review triage
 - Task 7: minor (deferred): detector flag lags up to ~32 ms (doc note)
 - Task 7: minor (deferred): missing tests (start after 15 s cut, speaker propagation, nonzero t base, idle flush, echo threshold/overlap boundaries)
 - Task 7: minor (deferred): SILERO_VAD_LICENSE missing trailing newline
-- Task 8: minor (deferred): unbounded transcription queue (backlog at ~1x realtime STT); log depth / merge
-- Task 8: minor (deferred): openvino_whisper import order; str(result) fallback should return ""
-- Task 8: minor (deferred): optimum-cli subprocess has no timeout
-- Task 8: minor (deferred): opt_out_of_telemetry swallows exceptions silently
-- Task 8: minor (deferred): ensure_whisper_model not wired (Task 19)
 - Task 9: minor (deferred): "no redraw while engineer speaking" not yet enforced (Task 15 owns)
 - Task 9: minor (deferred): app.js api() undefined before pywebviewready
 - Task 9: minor (deferred): chdir before resolving relative data_dir
-- Task 9: minor (deferred): __main__ imports private _preload_system_vc_runtime
 - Task 9: minor (deferred): LOADING_SPEECH cue set outside lock — stale cue possible if end_call races
 - Task 10: minor (deferred): ASCII-only normalization in gates (accented words split; non-Latin → backchannel); fullwidth ?
 - Task 10: minor (deferred): mark_fired clears arming — caller must mark at decision time (carry to Task 13)
@@ -60,5 +54,6 @@ Deferred minor findings from per-task and final reviews (the final review triage
 - Task 17: minor (deferred): report outcomes not fed to HealthMonitor
 - Task 18: minor (deferred): replay duplicates App wiring (drift risk) — refactor candidate; auth_check/on_result omitted in replay
 - Task 18: minor (deferred): no tests for WAV path, deep timeline line, usage subcommand, no-sleep fast mode; speed not validated in run_replay
-- Task 18: minor (deferred): load_script accepts inf/huge t (replay would spin); replay.cli imports stt at module level (VC-runtime preload ordering risk)
-- Task 19: minor (deferred): resource_root switches wholesale to exe dir if config/settings.yaml present (no per-folder fallback); spec silently skips packages failing collection; duplicated VC preload in packaging/entry.py; fallback test depends on faster_whisper installed; silent when download fails and faster_whisper absent; console=True window
+- Task 18: minor (deferred): load_script accepts inf/huge t (replay would spin)
+- Task 19: minor (deferred): resource_root switches wholesale to exe dir if config/settings.yaml present (no per-folder fallback); spec silently skips packages failing collection; console=True window
+- Live dashboard: the spike scripts (spike_stt, spike_make_call) were deleted; docs/superpowers/spikes/2026-11-27-stt-spike.md is the only record of the speech-engine choice

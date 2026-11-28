@@ -3,6 +3,7 @@
 Input is a script JSON, a saved call folder (``transcript.jsonl``) or a client/engineer WAV
 pair. The same ``LiveGuide``/``DeepAnalyzer``/``ReportGenerator`` the app uses are driven from
 a virtual clock, so prompts, playbooks and model tiers can be tuned without a live call.
+A ``TurnGate`` plays the engineer: whenever it says a turn is due, replay presses Answer.
 Each replay writes its own usage log, so the "Tokens" section covers only that replay.
 """
 from __future__ import annotations
@@ -24,12 +25,13 @@ from oncall_copilot.brain.report import ReportGenerator, render_markdown
 from oncall_copilot.brain.schemas import DeepReply
 from oncall_copilot.brain.usage import UsageLog, format_report, summarize
 from oncall_copilot.audio.capture import WavFileSource
-from oncall_copilot.audio.pipeline import TranscriptPipeline
+from oncall_copilot.audio.pipeline import LivePipeline
 from oncall_copilot.audio.vad import SileroDetector
-from oncall_copilot.config import Settings, StageCfg, load_vocabulary, resource_root
+from oncall_copilot.config import Settings, StageCfg, resource_root
 from oncall_copilot.kb.local_bm25 import LocalBM25Source
 from oncall_copilot.session.models import CallSession, Segment
-from oncall_copilot.stt import make_transcriber
+from oncall_copilot.stt import make_engine
+from oncall_copilot.stt.base import SpeechEngine
 
 TICK_S = 0.25            # virtual-clock step between tick() calls
 WORDS_PER_S = 2.5        # script lines carry only a start time; duration is estimated
@@ -71,18 +73,20 @@ def load_call_dir(path: Path) -> tuple[list[Segment], str]:
     return segs, ticket
 
 
-def transcribe_wavs(client: Path, engineer: Path, s: Settings, vocab: str = "") -> list[Segment]:
-    """Run a WAV pair through the real VAD + speech-to-text pipeline."""
+def transcribe_wavs(client: Path, engineer: Path, s: Settings,
+                    engine: SpeechEngine | None = None) -> list[Segment]:
+    """Run a WAV pair through the real VAD + streaming speech pipeline."""
     segs: list[Segment] = []
-    pipe = TranscriptPipeline(
+    pipe = LivePipeline(
         [WavFileSource(client, "client"), WavFileSource(engineer, "engineer")],
-        lambda: SileroDetector(s.vad.threshold), make_transcriber(s), vocab,
-        on_segment=segs.append, on_speaking=lambda *_: None, on_notice=lambda _m: None,
-        silence_ms=s.vad.silence_ms, max_utterance_ms=s.vad.max_utterance_ms)
+        engine if engine is not None else make_engine(s),
+        on_partial=lambda *_: None, on_segment=segs.append,
+        on_speaking=lambda *_: None, on_notice=lambda _m: None,
+        detector_factory=lambda: SileroDetector(s.vad.threshold))
     pipe.start()
     pipe.wait_until_done()
     pipe.stop()
-    return segs
+    return sorted(segs, key=lambda g: (g.speaker, g.start))
 
 
 # -- the driver ---------------------------------------------------------------------------
@@ -112,9 +116,10 @@ class _Replayer:
             self._on_deep_done)
         self.kb = LocalBM25Source(root / "knowledge")
         live_system = build_live_system(root)
+        self.gate = gate_from_settings(s.gates)  # the simulated engineer's "time to answer"
         self.guide = LiveGuide(
             lambda: LiveSession(cli, system=live_system, stage=s.claude.stages["live"]),
-            gate_from_settings(s.gates), self.kb, self.cs.state, s,
+            self.gate, self.kb, self.cs.state, s,
             on_update=self._on_update, on_status=self._on_status,
             on_needs_deeper=self._request_deep, on_result=lambda _r: None,
             state_lock=self.state_lock)
@@ -156,8 +161,9 @@ class _Replayer:
     def _advance_to(self, target: float) -> None:
         while self.clock < target - 1e-9:
             self.clock = min(self.clock + TICK_S, target)
-            self.guide.tick(self.clock, self._speaking("engineer", self.clock),
-                            self._speaking("client", self.clock))
+            if self.gate.ready(self.clock, self._speaking("engineer", self.clock),
+                               self._speaking("client", self.clock))                     and self.guide.answer_now({}):
+                self.gate.mark_fired(self.clock)
             if self.speed == "realtime":
                 time.sleep(TICK_S)
             else:  # fast: wait for the turn to finish instead of sleeping
@@ -193,7 +199,7 @@ def run_replay(src: Path | list[Path], s: Settings, speed: Literal["fast", "real
     ticket = ""
     if len(srcs) == 2 and all(p.suffix.lower() == ".wav" for p in srcs):
         name = srcs[0].stem
-        segs = transcribe_wavs(srcs[0], srcs[1], s, load_vocabulary(root))
+        segs = transcribe_wavs(srcs[0], srcs[1], s)
     elif len(srcs) == 1 and srcs[0].is_dir():
         name = srcs[0].name
         segs, ticket = load_call_dir(srcs[0])
