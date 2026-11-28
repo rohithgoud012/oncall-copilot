@@ -306,7 +306,7 @@ class App:
                     self._partials.clear()
                 pipeline = LivePipeline(
                     sources, engine,
-                    on_partial=self._on_partial,
+                    on_partial=lambda sp, t: self._on_partial(cs, sp, t),
                     on_segment=lambda seg: self._on_segment(cs, seg),
                     on_speaking=self._on_speaking,
                     on_notice=self.model.set_notice,
@@ -352,9 +352,12 @@ class App:
             sources = tees
         return sources
 
-    def _on_partial(self, speaker: Speaker, text: str) -> None:
-        self._partials[speaker] = text
-        self.model.set_partial(speaker, text)
+    def _on_partial(self, cs: CallSession, speaker: Speaker, text: str) -> None:
+        with self._seg_lock:
+            if self._cs is not cs:
+                return  # a straggling channel thread from an ended call
+            self._partials[speaker] = text
+            self.model.set_partial(speaker, text)
 
     def _on_segment(self, cs: CallSession, seg: Segment) -> None:
         with self._seg_lock:

@@ -10,7 +10,7 @@ from oncall_copilot.brain.claude_cli import CallResult
 from oncall_copilot.brain.health import HealthStatus, Level
 from oncall_copilot.config import load_settings
 from oncall_copilot.session.store import CallStore
-from tests.audio.test_pipeline import EnergyDetector, write_wav
+from tests.fakes.audio import EnergyDetector, write_wav
 from tests.fakes.fake_speech import ScriptedEngine
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +32,7 @@ class FakeSession:
     def send(self, text):
         self.turns += 1
         self.env.sent.append(text)
+        self.env.send_gate.wait(5)
         if self.env.fail:
             return CallResult(False, None, "other", "boom")
         if "Call is starting" in text:
@@ -47,6 +48,8 @@ class Env:
         self.sent, self.fail, self.sessions = [], False, []
         self.deep_gate = threading.Event()
         self.deep_gate.set()
+        self.send_gate = threading.Event()
+        self.send_gate.set()
         self.deep_calls = 0
         self.cli = SimpleNamespace(one_shot=self.one_shot)
 
@@ -385,7 +388,7 @@ def test_partial_reaches_view_and_answer_snapshot(tmp_path):
     app = make_app(tmp_path, env)
     start(app)
     assert wait_for(lambda: app._guide is not None and env.sent and not app._guide.busy)
-    app._on_partial("client", "the sync is still")
+    app._on_partial(app._cs, "client", "the sync is still")
     assert app.model.to_view()["partials"]["client"] == "the sync is still"
     app.answer_now()
     assert wait_for(lambda: any("the sync is still" in m for m in env.sent[1:]))
@@ -461,3 +464,42 @@ def test_speaking_flags_reach_model_for_both_sides(tmp_path):
     app._on_speaking("engineer", True)
     assert app.model.to_view()["speaking"] == {"client": True, "engineer": True}
     assert app._client_speaking is True
+
+
+def test_partial_for_an_ended_call_is_dropped(tmp_path):
+    app = make_app(tmp_path, Env())
+    start(app)
+    old_cs = app._cs
+    app.end_call()
+    app.start_call("second")
+    stale = "words from the call that ended"
+    app._on_partial(old_cs, "engineer", stale)
+    assert stale not in app._partials.values()
+    assert stale not in app.model.to_view()["partials"].values()
+    app._on_partial(app._cs, "engineer", "words from this call")
+    assert app._partials["engineer"] == "words from this call"
+    app.end_call()
+
+
+def test_real_answer_and_think_deeper_drive_claude_activity(tmp_path):
+    env = Env()
+    app = make_app(tmp_path, env)
+    start(app)
+    assert wait_for(lambda: app.model.transcript_len() >= 1 and app._guide is not None
+                    and env.sent and not app._guide.busy)
+    env.send_gate.clear()
+    app.answer_now()
+    assert wait_for(lambda: [b["kind"] for b in app.model.to_view()["claude"]["busy"]] == ["answer"])
+    assert app.model.to_view()["saw"]["text"]  # what Claude is being sent
+    env.send_gate.set()
+    assert wait_for(lambda: app.model.to_view()["claude"]["last"]
+                    and app.model.to_view()["claude"]["last"]["kind"] == "answer")
+    assert app.model.to_view()["claude"]["busy"] == []
+    env.deep_gate.clear()
+    app.think_deeper()
+    assert wait_for(lambda: [b["kind"] for b in app.model.to_view()["claude"]["busy"]] == ["deep"])
+    deep_saw = app.model.to_view()["saw"]["text"]
+    env.deep_gate.set()
+    assert wait_for(lambda: app.model.to_view()["claude"]["last"]["kind"] == "deep")
+    assert app.model.to_view()["claude"]["busy"] == [] and deep_saw
+    app.end_call()
