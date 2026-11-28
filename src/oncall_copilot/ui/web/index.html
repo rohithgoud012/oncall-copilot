@@ -10,6 +10,12 @@
 <header id="bar">
   <span id="dot" class="dot checking"></span>
   <span id="status-text"></span>
+  <div id="strip" hidden>
+    <span id="strip-listen" class="pill on">Listening</span>
+    <span class="meters">Client <i id="meter-client" class="meter"></i> You <i id="meter-engineer" class="meter"></i></span>
+    <span id="strip-stt" class="pill on">Transcribing live</span>
+    <span id="claude-pill" class="pill"><i id="spin-claude" class="spin" hidden></i><span id="strip-claude"></span></span>
+  </div>
   <span id="timer" hidden>0:00</span>
   <button id="end" class="btn danger" hidden>End call</button>
 </header>
@@ -24,7 +30,7 @@
 
 <main id="post" hidden>
   <section>
-    <div class="label">SUMMARY</div>
+    <div class="label">SUMMARY <i id="post-spin" class="spin" hidden></i></div>
     <div id="summary"></div>
   </section>
   <section id="steps-block" hidden>
@@ -41,39 +47,44 @@
 </main>
 
 <main id="live" hidden>
-  <section id="say-block">
-    <div class="label">SAY THIS</div>
-    <div id="say"></div>
-  </section>
-  <section id="next-block" hidden>
-    <span class="label">NEXT</span>
-    <span id="next"></span>
-    <span id="kb" class="badge" hidden>KB</span>
-  </section>
-  <div id="cue" hidden></div>
+  <div id="cols">
+    <section id="left">
+      <div class="label">LIVE TRANSCRIPT</div>
+      <div id="tx">
+        <div id="transcript"></div>
+        <div id="partial-client" class="partial client" hidden></div>
+        <div id="partial-engineer" class="partial engineer" hidden></div>
+      </div>
+    </section>
+    <section id="right">
+      <div class="label">SAY THIS</div>
+      <div id="say-card"><i id="say-spin" class="spin overlay" hidden></i><div id="say"></div></div>
+      <div id="next-block" hidden>
+        <span class="label">NEXT</span>
+        <span id="next"></span>
+        <span id="kb" class="badge" hidden>KB</span>
+      </div>
+      <div id="cue" hidden></div>
+      <div class="label">WHAT CLAUDE SAW</div>
+      <div id="saw" class="saw"><div id="saw-text"></div><div id="saw-meta"></div></div>
+      <button id="answer" class="btn primary wide" title="Ctrl+Shift+Space">Answer (Ctrl+Shift+Space)</button>
+      <button id="more" class="link">More &#9662;</button>
+      <div id="drawer" hidden>
+        <div class="group" id="g-alt" hidden><div class="label">Other questions</div><ul id="alt"></ul></div>
+        <div class="group" id="g-ts">
+          <div class="label">Troubleshooting</div>
+          <div id="likely"></div>
+          <ul id="steps"></ul>
+          <ul id="done"></ul>
+          <button id="deeper" class="btn">Think deeper</button>
+          <span id="deeper-hint" class="hint" hidden>Claude suggests: Think deeper</span>
+        </div>
+        <div class="group" id="g-facts" hidden><div class="label">Facts</div><ul id="facts"></ul></div>
+      </div>
+    </section>
+  </div>
 </main>
 
-<footer id="foot" hidden>
-  <div id="foot-row">
-    <button id="more" class="link">More &#9662;</button>
-    <button id="help" class="btn" title="Ctrl+Shift+Space">Help me</button>
-  </div>
-  <div id="drawer" hidden>
-    <div class="group" id="g-alt" hidden><div class="label">Other questions</div><ul id="alt"></ul></div>
-    <div class="group" id="g-ts">
-      <div class="label">Troubleshooting</div>
-      <div id="likely"></div>
-      <ul id="steps"></ul>
-      <ul id="done"></ul>
-      <button id="deeper" class="btn">Think deeper</button>
-    </div>
-    <div class="group" id="g-facts" hidden><div class="label">Facts</div><ul id="facts"></ul></div>
-    <div class="group">
-      <div class="label">Transcript</div>
-      <div id="transcript"><span class="muted">Listening...</span></div>
-    </div>
-  </div>
-</footer>
 <script src="app.js"></script>
 </body>
 </html>

@@ -32,17 +32,12 @@ function flash(id, changed) {
   setTimeout(() => el.classList.remove("hl"), 1000);
 }
 
-function renderTranscript(lines) {
-  const box = $("transcript");
-  const drawer = $("drawer");
-  const stick = drawer.scrollTop + drawer.clientHeight >= drawer.scrollHeight - 30;
-  if (!lines.length) {
-    box.replaceChildren(Object.assign(document.createElement("span"), { className: "muted", textContent: "Listening..." }));
-    return;
-  }
-  box.replaceChildren(...lines.map((l) => {
+function renderTranscript(lines, partials) {
+  const box = $("tx");
+  const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+  $("transcript").replaceChildren(...lines.map((l) => {
     const row = document.createElement("div");
-    row.className = "line " + l.speaker;
+    row.className = "line " + l.speaker + (l.sent ? " sent" : " unsent");
     const who = document.createElement("span");
     who.className = "who";
     who.textContent = l.speaker === "client" ? "Client" : "You";
@@ -51,13 +46,65 @@ function renderTranscript(lines) {
     row.append(who, text);
     return row;
   }));
-  if (stick) drawer.scrollTop = drawer.scrollHeight;
+  for (const side of ["client", "engineer"]) {
+    const p = $("partial-" + side);
+    p.textContent = partials[side] || "";
+    p.hidden = !partials[side];
+  }
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+let busyBase = null; // Date.now() when the current Claude call started, rebased on every render
+let busyModel = "";
+
+function busyLabel(s) { return "Asking Claude \u00b7 " + busyModel + " \u00b7 " + s.toFixed(1) + "s"; }
+
+function renderClaude(c) {
+  const busyList = c.busy || [];
+  const b = busyList[0] || null;
+  $("spin-claude").hidden = !b;
+  $("claude-pill").classList.toggle("busy", !!b);
+  let label = "";
+  busyBase = null;
+  if (b && b.kind === "connect") label = "Connecting to Claude";
+  else if (b) { busyModel = cap(b.model || ""); busyBase = Date.now() - b.elapsed_s * 1000; label = busyLabel(b.elapsed_s); }
+  else if (c.last && c.last.ok) label = "Answered in " + c.last.wall_s.toFixed(1) + " s";
+  else if (c.last && c.last.ok === false) label = "Claude didn't answer";
+  $("strip-claude").textContent = label;
+  const lock = busyList.some((x) => x.kind === "answer" || x.kind === "connect");
+  const btn = $("answer");
+  btn.disabled = lock;
+  btn.textContent = lock ? "Asking Claude\u2026" : "Answer (Ctrl+Shift+Space)";
+  const answering = busyList.some((x) => x.kind === "answer");
+  $("say-spin").hidden = !answering;
+  $("say-card").classList.toggle("stale", answering);
+}
+
+function renderSaw(saw) {
+  $("saw-text").textContent = saw ? saw.text : "";
+  $("saw-meta").textContent = saw
+    ? [cap(saw.model), saw.input_tokens + " in", saw.cached_tokens + " cached",
+       saw.output_tokens + " out", saw.wall_s.toFixed(1) + " s"].join(" \u00b7 ")
+    : "";
+  $("saw").hidden = !saw;
+}
+
+function renderStrip(v) {
+  $("strip-listen").textContent = v.transcript_only ? "Transcript only" : (v.status.text || "Listening");
+  $("meter-client").classList.toggle("on", !!v.speaking.client);
+  $("meter-engineer").classList.toggle("on", !!v.speaking.engineer);
+  const behind = v.lag_s > 2;
+  $("strip-stt").textContent = behind ? "Transcription behind by " + Math.round(v.lag_s) + " s" : "Transcribing live";
+  $("strip-stt").classList.toggle("warn", behind);
+  renderClaude(v.claude);
 }
 
 function renderPost(p) {
   $("summary").textContent = p.report_pending ? "Report couldn't be generated — retry." : p.summary;
   $("steps-block").hidden = p.next_steps.length === 0;
   fillList("post-steps", null, p.next_steps.map((s) => s.text + " (" + s.owner.replace("_", " ") + ")"));
+  $("post-spin").hidden = !p.writing;
   $("generate").hidden = !p.report_pending;
   $("copy-email").disabled = !p.email;
   $("copy-note").disabled = !p.ticket_note;
@@ -74,15 +121,16 @@ window.render = function (v) {
   lastView = v;
   const live = v.mode === "live";
   $("dot").className = "dot " + v.status.level;
+  $("dot").hidden = live;
+  $("strip").hidden = !live;
   const idleLabel = v.status.level === "green" ? "Ready" : v.status.level === "checking" ? "Checking Claude..." : "";
   $("status-text").textContent = live ? (v.transcript_only ? "Transcript only" : v.status.text) : (v.status.text || idleLabel);
-  $("status-text").hidden = live && !v.status.text && !v.transcript_only;
+  $("status-text").hidden = live;
 
   const post = v.mode === "post_call";
   $("idle").hidden = v.mode !== "idle";
   $("post").hidden = !post;
   $("live").hidden = !live;
-  $("foot").hidden = !live;
   $("end").hidden = !live;
   $("timer").hidden = !live;
   $("start").disabled = v.status.level === "checking";
@@ -90,6 +138,7 @@ window.render = function (v) {
   if (post) renderPost(v.post);
   if (!live) {
     timerBase = null;
+    busyBase = null;
     if (v.cue) { $("status-text").textContent = v.status.text + " - " + v.cue; }
     return;
   }
@@ -104,6 +153,8 @@ window.render = function (v) {
 
   const sayNew = v.changed.includes("say") && v.say !== lastSay;
   const nextNew = v.changed.includes("next") && v.next.text !== lastNext;
+  renderStrip(v);
+  renderSaw(v.saw);
   $("say").textContent = v.say;
   $("next-block").hidden = !v.next.text;
   $("next").textContent = v.next.text;
@@ -116,27 +167,30 @@ window.render = function (v) {
   $("cue").textContent = v.cue || "";
 
   $("drawer").hidden = !v.drawer_open;
-  $("more").innerHTML = v.drawer_open ? "More &#9652;" : "More &#9662;";
+  $("more").textContent = v.drawer_open ? "More \u25b4" : "More \u25be";
+  $("deeper-hint").textContent = "Claude suggests: Think deeper";
+  $("deeper-hint").hidden = !v.deeper_hint;
   fillList("alt", "g-alt", v.drawer.alt, (q) => api().mark_asked(q));
   const ts = v.drawer.troubleshooting;
   $("likely").textContent = ts.likely ? "Likely: " + ts.likely : "";
   fillList("steps", null, ts.steps.map((d) => "Next: " + d));
   fillList("done", null, ts.done.map((d) => "Ruled out: " + d));
   fillList("facts", "g-facts", v.drawer.facts);
-  renderTranscript(v.transcript);
+  renderTranscript(v.transcript, v.partials);
 };
 
 function tick() {
+  if (busyBase !== null) $("strip-claude").textContent = busyLabel(Math.max(0, (Date.now() - busyBase) / 1000));
   if (timerBase !== null) $("timer").textContent = fmt(Math.max(0, Math.floor((Date.now() - timerBase) / 1000)));
 }
-setInterval(tick, 500);
+setInterval(tick, 100);
 
 $("start").addEventListener("click", () => {
   $("start").disabled = true;
   api().start_call($("ticket-text").value || "");
 });
 $("end").addEventListener("click", () => api().end_call());
-$("help").addEventListener("click", () => api().help_now());
+$("answer").addEventListener("click", () => api().answer());
 $("deeper").addEventListener("click", () => api().think_deeper());
 $("more").addEventListener("click", () => api().toggle_drawer());
 $("copy-email").addEventListener("click", (e) => copyThen(e.currentTarget, "email"));

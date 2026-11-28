@@ -117,7 +117,7 @@ class Bridge:
         window = webview.create_window(
             "OnCall Copilot", url=str(WEB_DIR / "index.html"), js_api=self.api,
             width=self.width, height=height, x=x, y=y, on_top=self.always_on_top,
-            resizable=False, background_color="#14171c")
+            resizable=True, background_color="#14171c")
         window.events.loaded += lambda: self.attach(window)
         def closed() -> None:
             self.detach()
