@@ -12,7 +12,7 @@ from oncall_copilot.stt.openvino_whisper import _preload_system_vc_runtime
 
 _preload_system_vc_runtime()
 
-from oncall_copilot.config import Settings, load_settings, load_vocabulary, resource_root  # noqa: E402
+from oncall_copilot.config import Settings, load_settings, resource_root  # noqa: E402
 
 _log = logging.getLogger("oncall_copilot")
 
@@ -52,14 +52,14 @@ def cmd_run(root: Path) -> int:
     _setup_logging(data_dir)
     # OpenVINO's GPU compile can drop kernel.errors.txt into the cwd.
     os.chdir(data_dir)
-    from oncall_copilot.stt.acquire import acquire_whisper_model
+    from oncall_copilot.stt.acquire import acquire_sherpa_model
 
-    app = App(s, cli=_make_cli(s), vocab_hint=load_vocabulary(root), root=root,
-              model_export=acquire_whisper_model)
+    app = App(s, cli=_make_cli(s), root=root,
+              model_fetch=acquire_sherpa_model)
     api = PanelApi(app.start_call, app.end_call, app.model.toggle_drawer,
-                   app.help_now, app.think_deeper, app.mark_asked, app.copy,
+                   app.answer_now, app.think_deeper, app.mark_asked, app.copy,
                    app.open_call_folder, app.generate_report, app.dismiss_post_call)
-    register_hotkey(app.help_now, s.ui.hotkey)
+    register_hotkey(app.answer_now, s.ui.hotkey)
     bridge = Bridge(app.model, api, width=s.ui.width, always_on_top=s.ui.always_on_top)
     _log.info("opening panel")
     try:

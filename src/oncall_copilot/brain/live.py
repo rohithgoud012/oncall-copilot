@@ -145,9 +145,6 @@ class LiveGuide:
         self._jobs.put(lambda: self._turn_job(new, snap, True, gen))
         return True
 
-    def help_now(self) -> None:
-        self.answer_now({})  # alias until Task 7 rewires app.py; then removed
-
     def recheck(self) -> bool:
         """While paused: auth check plus a respawn. True means guidance resumed."""
         if self._ended:

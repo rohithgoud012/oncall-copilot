@@ -179,9 +179,6 @@ class PanelModel:
                 self.engineer_speaking = on
         self._changed()
 
-    def set_engineer_speaking(self, b: bool) -> None:  # alias until app.py moves to set_speaking
-        self.set_speaking("engineer", b)
-
     def set_deeper_hint(self, on: bool) -> None:
         with self._lock:
             self._deeper_hint = on

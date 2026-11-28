@@ -2,14 +2,14 @@ import sys
 from pathlib import Path
 
 from oncall_copilot import config as cfg
-from oncall_copilot.app import PREPARING_SPEECH, SPEECH_FALLBACK, App
+from oncall_copilot.app import PREPARING_SPEECH, SPEECH_UNAVAILABLE, App
 from oncall_copilot.brain.health import HealthStatus, Level
 from oncall_copilot.config import load_settings
 from oncall_copilot.session.store import CallStore
-from oncall_copilot.stt import ensure_whisper_model, whisper_model_dir
-from oncall_copilot.stt.acquire import REQUIRED_FILES
+from oncall_copilot.stt import ensure_speech_model, model_dir
 
 ROOT = Path(__file__).resolve().parents[1]
+GREEN = HealthStatus(Level.GREEN, "Connected")
 
 
 def _settings(tmp_path):
@@ -18,54 +18,68 @@ def _settings(tmp_path):
     return s
 
 
-def test_model_exported_once(tmp_path):
+def _fake_model(dest):
+    Path(dest).mkdir(parents=True)
+    for f in ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"):
+        (Path(dest) / f).write_bytes(b"x")
+    return Path(dest)
+
+
+def test_model_fetched_once(tmp_path):
     s = _settings(tmp_path)
     calls = []
 
-    def export(model, dest):
-        calls.append((model, Path(dest)))
-        Path(dest).mkdir(parents=True)
-        for f in REQUIRED_FILES:
-            (Path(dest) / f).write_bytes(b"x")
+    def fetch(name, dest):
+        calls.append((name, Path(dest)))
+        return _fake_model(dest)
 
-    d = ensure_whisper_model(s, export)
-    d2 = ensure_whisper_model(s, export)
-    assert d == d2 == whisper_model_dir(s)
-    assert calls == [("whisper-small.en", whisper_model_dir(s))]
+    d = ensure_speech_model(s, fetch)
+    d2 = ensure_speech_model(s, fetch)
+    assert d == d2 == model_dir(s)
+    assert calls == [(s.stt.model, model_dir(s))]
 
 
-def test_export_failure_falls_back_message(tmp_path):
+def test_fetch_failure_shows_speech_unavailable(tmp_path):
     s = _settings(tmp_path)
 
-    def boom(model, dest):
+    def boom(name, dest):
         raise RuntimeError("offline")
 
     app = App(s, store=CallStore(s.paths.data_dir),
-              transcriber_factory=lambda _s: object(), model_export=boom,
-              health_fn=lambda: HealthStatus(Level.GREEN, "Connected"))
+              engine_factory=lambda _s: object(), model_fetch=boom,
+              health_fn=lambda: GREEN)
     app.startup().join(5)
-    app._get_transcriber()
-    assert app.model.to_view()["cue"] == SPEECH_FALLBACK
-    assert SPEECH_FALLBACK == "Speech model unavailable \u2014 using CPU fallback"
+    app._get_engine()
+    assert app.model.to_view()["cue"] == SPEECH_UNAVAILABLE == "Speech model unavailable"
 
 
-def test_preparing_cue_shown_during_export_then_cleared(tmp_path):
+def test_first_run_fetches_model_with_preparing_cue(tmp_path):
     s = _settings(tmp_path)
     seen = []
     app_box = []
 
-    def export(model, dest):
+    def fetch(name, dest):
         seen.append(app_box[0].model.to_view()["cue"])
-        Path(dest).mkdir(parents=True)
-        for f in REQUIRED_FILES:
-            (Path(dest) / f).write_bytes(b"x")
+        return _fake_model(dest)
 
     app = App(s, store=CallStore(s.paths.data_dir),
-              transcriber_factory=lambda _s: object(), model_export=export,
-              health_fn=lambda: HealthStatus(Level.GREEN, "Connected"))
+              engine_factory=lambda _s: object(), model_fetch=fetch, health_fn=lambda: GREEN)
     app_box.append(app)
-    app._get_transcriber()
+    app._get_engine()
     assert seen == [PREPARING_SPEECH] == ["Preparing speech model\u2026"]
+    assert app.model.to_view()["cue"] is None
+
+
+def test_ready_model_is_not_fetched(tmp_path):
+    s = _settings(tmp_path)
+    _fake_model(model_dir(s))
+
+    def fetch(name, dest):
+        raise AssertionError("must not fetch")
+
+    app = App(s, store=CallStore(s.paths.data_dir),
+              engine_factory=lambda _s: object(), model_fetch=fetch, health_fn=lambda: GREEN)
+    assert app._get_engine() is not None
     assert app.model.to_view()["cue"] is None
 
 

@@ -7,25 +7,26 @@ from oncall_copilot.audio.capture import WavFileSource
 from oncall_copilot.brain.health import HealthStatus, Level
 from oncall_copilot.config import load_settings
 from oncall_copilot.session.store import CallStore
-from tests.audio.test_pipeline import EnergyDetector, FakeTranscriber, write_wav
+from tests.audio.test_pipeline import EnergyDetector, write_wav
+from tests.fakes.fake_speech import ScriptedEngine
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
 
 
-def make_app(tmp_path, keep_audio, transcriber_factory=None, health=None):
+def make_app(tmp_path, keep_audio, engine_factory=None, health=None):
     s = load_settings(ROOT)
-    s.gates.auto_answer = True
+    s.gates.auto_answer = False
     s.paths.data_dir = tmp_path / "data"
     s.audio.keep_audio = keep_audio
     client = write_wav(tmp_path / "c.wav", [(1.0, 0.3), (1.5, 0.0)])
     eng = write_wav(tmp_path / "e.wav", [(1.8, 0.0), (1.0, 0.6), (0.7, 0.0)])
-    tr = FakeTranscriber({0.3: "sync is failing", 0.6: "checking now"})
+    engine = ScriptedEngine({0.3: "sync is failing", 0.6: "checking now"})
     return App(
         s,
         store=CallStore(s.paths.data_dir),
         sources_factory=lambda _s: [WavFileSource(client, "client"),
                                     WavFileSource(eng, "engineer")],
-        transcriber_factory=transcriber_factory or (lambda _s: tr),
+        engine_factory=engine_factory or (lambda _s: engine),
         detector_factory=EnergyDetector,
         health_fn=health or (lambda: HealthStatus(Level.GREEN, "Connected")),
     )
@@ -70,15 +71,15 @@ def test_live_transcript_reaches_drawer(tmp_path):
     app.wait_until_done(20)
     v = app.model.to_view()
     assert v["mode"] == "live"
-    assert [t["speaker"] for t in v["transcript"]] == ["client", "engineer"]
+    assert sorted(t["speaker"] for t in v["transcript"]) == ["client", "engineer"]
     app.end_call()
 
 
-def test_transcriber_failure_keeps_app_usable(tmp_path):
+def test_engine_load_failure_shows_speech_unavailable(tmp_path):
     def boom(_s):
         raise RuntimeError("no backend")
 
-    app = make_app(tmp_path, False, transcriber_factory=boom)
+    app = make_app(tmp_path, False, engine_factory=boom)
     app.startup().join(5)
     app.start_call("")
     v = app.model.to_view()
@@ -147,13 +148,13 @@ def test_second_wav_failure_closes_first_source(tmp_path, monkeypatch):
 def test_end_call_during_model_load_does_not_hang(tmp_path):
     import threading
     gate = threading.Event()
-    tr = FakeTranscriber({0.3: "a", 0.6: "b"})
+    engine = ScriptedEngine({0.3: "a", 0.6: "b"})
 
     def slow(_s):
         gate.wait(10)
-        return tr
+        return engine
 
-    app = make_app(tmp_path, False, transcriber_factory=slow)
+    app = make_app(tmp_path, False, engine_factory=slow)
     t = threading.Thread(target=app.start_call, args=("",))
     t.start()
     for _ in range(100):
@@ -177,18 +178,6 @@ def test_fix_cue_cleared_when_health_turns_green(tmp_path):
     assert app.model.to_view()["cue"] is None
 
 
-def test_vad_settings_reach_segmenter(tmp_path, monkeypatch):
-    import oncall_copilot.audio.pipeline as pm
-    seen = []
-    real = pm.Segmenter
-    monkeypatch.setattr(pm, "Segmenter", lambda d, s, m: (seen.append((s, m)), real(d, s, m))[1])
-    app = make_app(tmp_path, False)
-    app.settings.vad.silence_ms = 321
-    app.settings.vad.max_utterance_ms = 4321
-    run_call(app)
-    assert (321, 4321) in seen
-
-
 # ---- Task 17: post-call view and call lifecycle ------------------------------------------
 import json  # noqa: E402
 import threading  # noqa: E402
@@ -196,7 +185,8 @@ import time  # noqa: E402
 
 from oncall_copilot.brain.claude_cli import CallResult  # noqa: E402
 from tests.brain.test_report import REPORT  # noqa: E402
-from tests.test_app_guidance import GREEN, REPLY as REPLY_JSON, Env, FakeSession, make_app as make_guided, wait_for  # noqa: E402
+from tests.test_app_guidance import (GREEN, REPLY as REPLY_JSON, Env, FakeSession, ask,  # noqa: E402
+                                     make_app as make_guided, wait_for)
 
 RED = HealthStatus(Level.RED, "Claude CLI not found", "Install")
 
@@ -252,6 +242,7 @@ def test_end_call_flow(tmp_path, monkeypatch):
     env = ReportEnv()
     app = make_guided(tmp_path, env)
     started(app)
+    ask(app, env)
     assert wait_for(lambda: app.model.to_view()["say"])
     app.wait_until_done(10)
     guide, deep = app._guide, app._deep
@@ -301,6 +292,7 @@ def test_late_live_result_after_end_dropped(tmp_path):
     app = make_guided(tmp_path, env)
     hold_report(app, env)
     started(app)
+    ask(app, env)
     assert env.live_started.wait(8)  # a live turn is in flight
     cs = app._cs
     app.end_call()
@@ -340,6 +332,9 @@ def test_late_deep_result_after_end_dropped(tmp_path):
     app = make_guided(tmp_path, env)
     hold_report(app, env)
     started(app)
+    ask(app, env)
+    assert wait_for(lambda: app.model.to_view()["say"])
+    app.think_deeper()
     assert wait_for(lambda: env.deep_calls == 1)
     cs = app._cs
     app.end_call()

@@ -10,7 +10,8 @@ from oncall_copilot.brain.claude_cli import CallResult
 from oncall_copilot.brain.health import HealthStatus, Level
 from oncall_copilot.config import load_settings
 from oncall_copilot.session.store import CallStore
-from tests.audio.test_pipeline import EnergyDetector, FakeTranscriber, write_wav
+from tests.audio.test_pipeline import EnergyDetector, write_wav
+from tests.fakes.fake_speech import ScriptedEngine
 
 ROOT = Path(__file__).resolve().parents[1]
 GREEN = HealthStatus(Level.GREEN, "Connected")
@@ -60,18 +61,19 @@ class Env:
         return CallResult(True, DEEP, None, None)
 
 
-def make_app(tmp_path, env, health=GREEN, client_text="The checkout page keeps failing since morning"):
+def make_app(tmp_path, env, health=GREEN, client_text="The checkout page keeps failing since morning",
+             auto=False):
     s = load_settings(ROOT)
-    s.gates.auto_answer = True
+    s.gates.auto_answer = auto
     s.paths.data_dir = tmp_path / "data"
     s.timers.offline_recheck_s = 0.2
     client = write_wav(tmp_path / "c.wav", [(1.0, 0.3), (3.0, 0.0)])
     eng = write_wav(tmp_path / "e.wav", [(4.0, 0.0)])
-    tr = FakeTranscriber({0.3: client_text, 0.0: ""})
+    engine = ScriptedEngine({0.3: client_text} if client_text else {})
     return App(
         s, store=CallStore(s.paths.data_dir), cli=env.cli, root=ROOT,
         sources_factory=lambda _s: [WavFileSource(client, "client"), WavFileSource(eng, "engineer")],
-        transcriber_factory=lambda _s: tr, detector_factory=EnergyDetector,
+        engine_factory=lambda _s: engine, detector_factory=EnergyDetector,
         health_fn=lambda: health, live_session_factory=env.factory,
         auth_check=lambda: GREEN)
 
@@ -90,15 +92,23 @@ def start(app, ticket="t"):
     app.start_call(ticket)
 
 
+def ask(app, env):
+    """Press Answer once the first line is in and the pre-warm turn is done."""
+    assert wait_for(lambda: app.model.transcript_len() >= 1 and app._guide is not None
+                    and env.sent and not app._guide.busy)
+    app.answer_now()
+
+
 def test_guidance_reaches_panel_and_deep_fills_drawer(tmp_path):
     env = Env()
     app = make_app(tmp_path, env)
     start(app)
+    ask(app, env)
     assert wait_for(lambda: app.model.to_view()["say"])
     v = app.model.to_view()
     assert v["say"] == "Could you share the exact error text?"
     assert v["drawer"]["alt"] == ["Which version?"]
-    # needs_deeper triggered a deep analysis that landed in the drawer and the case state
+    app.think_deeper()  # the engineer asks; it lands in the drawer and the case state
     assert wait_for(lambda: app.model.to_view()["drawer"]["troubleshooting"]["likely"] == "Stale cache")
     assert app._cs.state.hypotheses[0]["text"] == "Stale cache"
     app.end_call()
@@ -130,6 +140,9 @@ def test_late_deep_result_after_end_call_is_dropped(tmp_path):
     env.deep_gate.clear()
     app = make_app(tmp_path, env)
     start(app)
+    ask(app, env)
+    assert wait_for(lambda: app.model.to_view()["say"])
+    app.think_deeper()
     assert wait_for(lambda: env.deep_calls == 1)
     cs = app._cs
     app.end_call()
@@ -143,6 +156,7 @@ def test_mark_asked_updates_state_and_panel(tmp_path):
     env = Env()
     app = make_app(tmp_path, env)
     start(app)
+    ask(app, env)
     assert wait_for(lambda: app.model.to_view()["drawer"]["alt"])
     app.mark_asked("Which version?")
     assert app.model.to_view()["drawer"]["alt"] == []
@@ -150,9 +164,9 @@ def test_mark_asked_updates_state_and_panel(tmp_path):
     app.end_call()
 
 
-def test_help_now_and_think_deeper_without_call_are_noops(tmp_path):
+def test_answer_now_and_think_deeper_without_call_are_noops(tmp_path):
     app = make_app(tmp_path, Env())
-    app.help_now()
+    app.answer_now()
     app.think_deeper()
     app.mark_asked("x")
 
@@ -262,20 +276,20 @@ def test_opening_segments_reach_guide_even_before_capture_starts(tmp_path):
     app = make_app(tmp_path, env)
     order = []
     import oncall_copilot.app as appmod
-    real = appmod.TranscriptPipeline
+    real = appmod.LivePipeline
 
     class Spy(real):
         def start(self):
             order.append(app._guide is not None)
             super().start()
 
-    orig = appmod.TranscriptPipeline
-    appmod.TranscriptPipeline = Spy
+    orig = appmod.LivePipeline
+    appmod.LivePipeline = Spy
     try:
         start(app)
         assert order == [True]  # guide exists before the first frame can arrive
     finally:
-        appmod.TranscriptPipeline = orig
+        appmod.LivePipeline = orig
     app.end_call()
 
 
@@ -309,9 +323,13 @@ def test_deep_result_reaches_the_next_haiku_turn(tmp_path):
     env = Env()
     app = make_app(tmp_path, env)
     start(app)
+    ask(app, env)
+    assert wait_for(lambda: app.model.to_view()["say"])
+    app.think_deeper()
     assert wait_for(lambda: app.model.to_view()["drawer"]["troubleshooting"]["likely"] == "Stale cache")
     assert not any("[DEEP]" in m for m in env.sent)
-    app.help_now()  # next turn carries the compact deep line
+    assert wait_for(lambda: not app._guide.busy)
+    app.answer_now()  # next turn carries the compact deep line
     assert wait_for(lambda: any("[DEEP] likely: Stale cache; next: Clear it" in m for m in env.sent))
     app.end_call()
 
@@ -343,3 +361,103 @@ def test_kb_index_built_once_at_startup_off_the_call_path(tmp_path, monkeypatch)
     app.start_call("again")
     app.end_call()
     assert len(built) == 1  # built once, reused by every call
+
+
+# ---- Task 7: streaming pipeline, manual Answer, activity and the deeper hint ----------------
+from oncall_copilot.brain.activity import ClaudeActivity  # noqa: E402
+from oncall_copilot.brain.claude_cli import Usage  # noqa: E402
+
+
+def test_answer_marks_lines_sent_and_queues_turn(tmp_path):
+    env = Env()
+    app = make_app(tmp_path, env, client_text="our sync stopped this morning")
+    start(app)
+    ask(app, env)
+    assert wait_for(lambda: app.model.to_view()["say"])
+    v = app.model.to_view()
+    assert v["transcript"] and all(line["sent"] for line in v["transcript"])
+    assert "C: our sync stopped this morning" in env.sent[-1]
+    app.end_call()
+
+
+def test_partial_reaches_view_and_answer_snapshot(tmp_path):
+    env = Env()
+    app = make_app(tmp_path, env)
+    start(app)
+    assert wait_for(lambda: app._guide is not None and env.sent and not app._guide.busy)
+    app._on_partial("client", "the sync is still")
+    assert app.model.to_view()["partials"]["client"] == "the sync is still"
+    app.answer_now()
+    assert wait_for(lambda: any("the sync is still" in m for m in env.sent[1:]))
+    app.end_call()
+
+
+def test_needs_deeper_sets_hint_without_sonnet_call(tmp_path):
+    env = Env()  # REPLY carries needs_deeper: true
+    app = make_app(tmp_path, env)
+    start(app)
+    ask(app, env)
+    assert wait_for(lambda: app.model.to_view()["deeper_hint"])
+    assert env.deep_calls == 0
+    app.end_call()
+
+
+def test_auto_answer_still_fires_turns_when_enabled(tmp_path):
+    env = Env()
+    app = make_app(tmp_path, env, auto=True)
+    start(app)
+    assert wait_for(lambda: app.model.to_view()["say"])
+    assert env.deep_calls == 0
+    app.end_call()
+
+
+def test_activity_reaches_panel_and_previous_call_is_ignored(tmp_path):
+    env = Env()
+    app = make_app(tmp_path, env)
+    start(app)
+    old_gen = app._call_gen
+    app._on_activity(old_gen, ClaudeActivity("answer", "start", "haiku", sent="old question"))
+    assert [b["kind"] for b in app.model.to_view()["claude"]["busy"]] == ["answer"]
+    app.end_call()
+    app.start_call("second")
+    new_gen = app._call_gen
+    assert new_gen != old_gen
+    app._on_activity(new_gen, ClaudeActivity("answer", "start", "haiku", sent="new question"))
+    before = app.model.to_view()
+    assert [b["kind"] for b in before["claude"]["busy"]] == ["answer"]
+    assert before["saw"]["text"] == "new question"
+    # call 1's late answer END arrives while call 2's answer is in flight
+    app._on_activity(old_gen, ClaudeActivity("answer", "end", "haiku", ok=True,
+                                             usage=Usage(input_tokens=10, output_tokens=5, wall_ms=1234)))
+    after = app.model.to_view()
+    assert after["claude"]["busy"] == before["claude"]["busy"]
+    assert after["claude"]["last"] == before["claude"]["last"]
+    assert after["saw"] == before["saw"]
+    app.end_call()
+
+
+def test_pipeline_gets_lag_and_detector_wiring(tmp_path, monkeypatch):
+    import oncall_copilot.app as appmod
+    seen = {}
+    real = appmod.LivePipeline
+
+    class Spy(real):
+        def __init__(self, sources, engine, **kw):
+            seen.update(kw)
+            super().__init__(sources, engine, **kw)
+
+    monkeypatch.setattr(appmod, "LivePipeline", Spy)
+    app = make_app(tmp_path, Env())
+    start(app)
+    assert seen["on_lag"] == app.model.set_lag
+    assert seen["detector_factory"] is app._detector_factory
+    assert isinstance(seen["lag_now"](), float)
+    app.end_call()
+
+
+def test_speaking_flags_reach_model_for_both_sides(tmp_path):
+    app = make_app(tmp_path, Env())
+    app._on_speaking("client", True)
+    app._on_speaking("engineer", True)
+    assert app.model.to_view()["speaking"] == {"client": True, "engineer": True}
+    assert app._client_speaking is True

@@ -22,14 +22,14 @@ class PanelApi:
     """The only object exposed to JavaScript. Underscore names are hidden by pywebview."""
 
     def __init__(self, start_call: Callable[[str], None], end_call: Callable[[], None],
-                 toggle_drawer: Callable[[], None], help_now: Callable[[], None],
+                 toggle_drawer: Callable[[], None], answer: Callable[[], None],
                  think_deeper: Callable[[], None], mark_asked: Callable[[str], None],
                  copy: Callable[[str], bool], open_call_folder: Callable[[], None],
                  generate_report: Callable[[], None], dismiss_post_call: Callable[[], None]):
         self._start_call = start_call
         self._end_call = end_call
         self._toggle_drawer = toggle_drawer
-        self._help_now = help_now
+        self._answer = answer
         self._think_deeper = think_deeper
         self._mark_asked = mark_asked
         self._copy = copy
@@ -46,8 +46,8 @@ class PanelApi:
     def toggle_drawer(self) -> None:
         self._toggle_drawer()
 
-    def help_now(self) -> None:
-        self._help_now()
+    def answer(self) -> None:
+        self._answer()
 
     def think_deeper(self) -> None:
         self._think_deeper()

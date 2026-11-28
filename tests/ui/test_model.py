@@ -96,7 +96,7 @@ def test_subscribers_notified_and_engineer_speaking_flag():
     m = PanelModel()
     seen = []
     m.subscribe(lambda: seen.append(1))
-    m.set_engineer_speaking(True)
+    m.set_speaking("engineer", True)
     m.set_cue("x")
     assert m.engineer_speaking is True
     assert len(seen) == 2
@@ -242,7 +242,7 @@ def test_speaking_flags():
     m = live_model()
     m.set_speaking("client", True)
     assert m.to_view()["speaking"] == {"client": True, "engineer": False}
-    m.set_engineer_speaking(True)
+    m.set_speaking("engineer", True)
     assert m.to_view()["speaking"] == {"client": True, "engineer": True}
     assert m.engineer_speaking is True
 

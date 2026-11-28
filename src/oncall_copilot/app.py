@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
 import logging
 import os
 import threading
@@ -15,8 +14,9 @@ from typing import Callable, Iterator, Literal
 import numpy as np
 
 from oncall_copilot.audio.capture import _T0, AudioFrame, AudioSource, WasapiCapture
-from oncall_copilot.audio.pipeline import DEVICE_NOTICE, TranscriptPipeline
+from oncall_copilot.audio.pipeline import DEVICE_NOTICE, LivePipeline
 from oncall_copilot.audio.vad import SileroDetector
+from oncall_copilot.brain.activity import ClaudeActivity
 from oncall_copilot.brain.claude_cli import CallResult, ClaudeCli, LiveSession
 from oncall_copilot.brain.deep import DeepAnalyzer
 from oncall_copilot.brain.gates import gate_from_settings
@@ -33,16 +33,15 @@ from oncall_copilot.kb.local_bm25 import LocalBM25Source
 from oncall_copilot.ui import clipboard
 from oncall_copilot.session.models import CallSession, Segment, Speaker
 from oncall_copilot.session.store import CallStore
-from oncall_copilot.stt import ensure_whisper_model, make_transcriber, whisper_model_dir
-from oncall_copilot.stt.acquire import whisper_is_ready
-from oncall_copilot.stt.base import Transcriber
+from oncall_copilot.stt import ensure_speech_model, make_engine, model_dir
+from oncall_copilot.stt.acquire import is_ready
+from oncall_copilot.stt.base import SpeechEngine
 from oncall_copilot.ui.model import PanelModel
 
 _log = logging.getLogger(__name__)
 SPEECH_UNAVAILABLE = "Speech model unavailable"
 LOADING_SPEECH = "Loading speech model..."
 PREPARING_SPEECH = "Preparing speech model…"
-SPEECH_FALLBACK = "Speech model unavailable — using CPU fallback"
 AUDIO_UNAVAILABLE = "Audio unavailable"
 HOTKEY = "ctrl+shift+space"
 TICK_S = 0.25
@@ -142,14 +141,13 @@ class App:
         cli: ClaudeCli | None = None,
         health_fn: Callable[[], HealthStatus] | None = None,
         sources_factory: Callable[[Settings], list[AudioSource]] | None = None,
-        transcriber_factory: Callable[[Settings], Transcriber] = make_transcriber,
+        engine_factory: Callable[[Settings], SpeechEngine] = make_engine,
         detector_factory: Callable[[], object] | None = None,
-        vocab_hint: str = "",
         root: Path | None = None,
         kb: KnowledgeSource | None = None,
         live_session_factory: Callable[[], LiveSession] | None = None,
         auth_check: Callable[[], HealthStatus] | None = None,
-        model_export: Callable[[str, Path], object] | None = None,
+        model_fetch: Callable[[str, Path], Path] | None = None,
     ):
         self.settings = settings
         self.model = model or PanelModel()
@@ -158,16 +156,19 @@ class App:
         self._cli = cli
         self._monitor: HealthMonitor | None = None
         self._sources_factory = sources_factory
-        self._transcriber_factory = transcriber_factory
+        self._engine_factory = engine_factory
         self._detector_factory = detector_factory or (
             lambda: SileroDetector(settings.vad.threshold))
-        self._vocab = vocab_hint
-        self._model_export = model_export  # None: never fetch (tests, replay)
-        self._transcriber: Transcriber | None = None
+        self._model_fetch = model_fetch  # None: never fetch (tests, replay)
+        self._engine: SpeechEngine | None = None
         self._stt_lock = threading.Lock()
         self._call_lock = threading.Lock()
         self._cs: CallSession | None = None
-        self._pipeline: TranscriptPipeline | None = None
+        self._pipeline: LivePipeline | None = None
+        # Guards the transcript append + panel/guide hand-off against Answer's snapshot.
+        # Never held while taking _call_lock; only leaf locks (model, guide) are taken inside.
+        self._seg_lock = threading.Lock()
+        self._partials: dict[Speaker, str] = {}
         self._fix_cue: str | None = None
         # live guidance (needs `root` for prompts and the knowledge folder; else transcript-only)
         self._root = Path(root) if root is not None else None
@@ -238,7 +239,7 @@ class App:
         t.start()
         # Preload after the health check: the native model load can hold the GIL
         # long enough to starve the check's subprocess into a timeout.
-        threading.Thread(target=lambda: (t.join(), self._get_transcriber()),
+        threading.Thread(target=lambda: (t.join(), self._get_engine()),
                          name="stt-preload", daemon=True).start()
         return t
 
@@ -251,32 +252,29 @@ class App:
 
     def _prepare_model(self) -> None:
         """First run: fetch the speech model into data_dir/models if it is missing."""
-        if self._model_export is None:
-            return
-        if whisper_is_ready(whisper_model_dir(self.settings)):
+        if self._model_fetch is None or is_ready(model_dir(self.settings)):
             return
         if self._fix_cue is None:  # never hide the red "fix this" line
             self.model.set_cue(PREPARING_SPEECH)
         try:
-            ensure_whisper_model(self.settings, self._model_export)
+            ensure_speech_model(self.settings, self._model_fetch)
         except Exception:
-            _log.exception("speech model download/export failed")
-            if importlib.util.find_spec("faster_whisper") is not None:
-                if self._fix_cue is None:
-                    self.model.set_cue(SPEECH_FALLBACK)
-                return
+            _log.exception("speech model download failed")
+            if self._fix_cue is None:
+                self.model.set_cue(SPEECH_UNAVAILABLE)
+            return
         if self.model.to_view()["cue"] == PREPARING_SPEECH:
             self.model.set_cue(None)
 
-    def _get_transcriber(self) -> Transcriber | None:
+    def _get_engine(self) -> SpeechEngine | None:
         with self._stt_lock:
-            if self._transcriber is None:
+            if self._engine is None:
                 self._prepare_model()
                 try:
-                    self._transcriber = self._transcriber_factory(self.settings)
+                    self._engine = self._engine_factory(self.settings)
                 except Exception:
                     _log.exception("speech model failed to load")
-            return self._transcriber
+            return self._engine
 
     # -- call lifecycle --------------------------------------------------------
     def start_call(self, ticket_context: str = "") -> None:
@@ -290,13 +288,13 @@ class App:
             self._cs = cs
             self.model.start_call()
         # The model load can take a long time: do it outside the lock so End call works.
-        if self._transcriber is None:
+        if self._engine is None:
             self.model.set_cue(LOADING_SPEECH)
-        transcriber = self._get_transcriber()
+        engine = self._get_engine()
         with self._call_lock:
             if self._cs is not cs:
                 return  # call ended while the model loaded
-            if transcriber is None:
+            if engine is None:
                 self.model.set_cue(SPEECH_UNAVAILABLE)
                 return
             if self.model.to_view()["cue"] == LOADING_SPEECH:
@@ -304,13 +302,17 @@ class App:
             sources: list[AudioSource] = []
             try:
                 sources = self._make_sources(cs)
-                pipeline = TranscriptPipeline(
-                    sources, self._detector_factory, transcriber, self._vocab,
+                with self._seg_lock:
+                    self._partials.clear()
+                pipeline = LivePipeline(
+                    sources, engine,
+                    on_partial=self._on_partial,
                     on_segment=lambda seg: self._on_segment(cs, seg),
                     on_speaking=self._on_speaking,
                     on_notice=self.model.set_notice,
-                    silence_ms=self.settings.vad.silence_ms,
-                    max_utterance_ms=self.settings.vad.max_utterance_ms,
+                    on_lag=self.model.set_lag,
+                    lag_now=lambda: time.monotonic() - _T0,
+                    detector_factory=self._detector_factory,
                 )
                 self._start_guidance(cs, ticket_context)  # before capture: no opening words lost
                 pipeline.start()
@@ -350,20 +352,25 @@ class App:
             sources = tees
         return sources
 
+    def _on_partial(self, speaker: Speaker, text: str) -> None:
+        self._partials[speaker] = text
+        self.model.set_partial(speaker, text)
+
     def _on_segment(self, cs: CallSession, seg: Segment) -> None:
-        self.store.append_segment(cs, seg)  # always kept in its own call's transcript
-        if self._cs is not cs:
-            return  # call ended: the panel (maybe a newer call) and guide never see it
-        self.model.add_segment(seg)
-        guide = self._guide
-        if guide is not None:
-            guide.on_segment(seg)
+        with self._seg_lock:
+            self.store.append_segment(cs, seg)  # always kept in its own call's transcript
+            if self._cs is not cs:
+                return  # call ended: the panel (maybe a newer call) and guide never see it
+            self._partials[seg.speaker] = ""
+            self.model.add_segment(seg)
+            guide = self._guide
+            if guide is not None:
+                guide.on_segment(seg)
 
     def _on_speaking(self, speaker: Speaker, flag: bool) -> None:
         self._last_speech = time.monotonic()
-        if speaker == "engineer":
-            self.model.set_engineer_speaking(flag)
-        else:
+        self.model.set_speaking(speaker, flag)
+        if speaker == "client":
             self._client_speaking = flag
 
     def wait_until_done(self, timeout: float | None = None) -> None:
@@ -576,13 +583,15 @@ class App:
                 self._make_live_session, gate, self._get_kb(), cs.state, self.settings,
                 on_update=lambda u: self._on_guidance(gen, u),
                 on_status=lambda st: self._on_guidance_status(gen, st),
-                on_needs_deeper=lambda: self._request_deep(gen),
+                on_needs_deeper=lambda: self._on_needs_deeper(gen),
                 on_result=self._on_live_result,
-                auth_check=self._auth, state_lock=self._state_lock)
+                auth_check=self._auth, state_lock=self._state_lock,
+                on_activity=lambda a: self._on_activity(gen, a))
             deep_system = (self._root / "prompts" / "deep_troubleshoot.md").read_text(
                 encoding="utf-8").strip()
             self._deep = DeepAnalyzer(self._get_cli(), self.settings, deep_system,
-                                      lambda r: self._on_deep_done(gen, r))
+                                      lambda r: self._on_deep_done(gen, r),
+                                      on_activity=lambda a: self._on_activity(gen, a))
         except Exception:
             _log.exception("live guidance unavailable; transcript-only")
             self.model.set_transcript_only(True)
@@ -663,13 +672,21 @@ class App:
         if gen == self._call_gen:
             self.model.apply_status(st)
 
+    def _on_needs_deeper(self, gen: int) -> None:
+        if gen == self._call_gen:
+            self.model.set_deeper_hint(True)  # a hint only: Sonnet runs when the engineer asks
+
+    def _on_activity(self, gen: int, a: ClaudeActivity) -> None:
+        if gen == self._call_gen:
+            self.model.claude_activity(a)
+
     def _on_live_result(self, res: CallResult) -> None:
         if self._monitor is not None:
             self._monitor.report(res)
 
-    def _request_deep(self, gen: int | None = None) -> bool:
+    def _request_deep(self) -> bool:
         cs, deep = self._cs, self._deep
-        if cs is None or deep is None or (gen is not None and gen != self._call_gen):
+        if cs is None or deep is None:
             return False
         last20 = list(cs.segments[-20:])
         query = " ".join(sg.text for sg in last20 if sg.speaker == "client")[-400:]
@@ -696,10 +713,14 @@ class App:
             guide.note_deep(reply)  # later Haiku turns build on it (one compact line)
 
     # -- panel / hotkey actions --------------------------------------------------
-    def help_now(self) -> None:
+    def answer_now(self) -> None:
         guide = self._guide
-        if guide is not None:
-            guide.help_now()
+        if guide is None:
+            return
+        with self._seg_lock:  # lines and partials the turn carries are exactly those marked sent
+            n = self.model.transcript_len()
+            if guide.answer_now(dict(self._partials)):
+                self.model.mark_sent(n)
 
     def think_deeper(self) -> None:
         self._request_deep()
