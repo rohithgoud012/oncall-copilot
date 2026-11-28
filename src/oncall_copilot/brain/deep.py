@@ -8,7 +8,8 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Sequence
 
-from oncall_copilot.brain.claude_cli import ClaudeCli
+from oncall_copilot.brain.activity import ClaudeActivity
+from oncall_copilot.brain.claude_cli import CallResult, ClaudeCli
 from oncall_copilot.brain.prompts import build_deep_prompt
 from oncall_copilot.brain.schemas import DeepReply, parse_model
 from oncall_copilot.config import Settings
@@ -18,8 +19,10 @@ from oncall_copilot.session.models import CaseState, Segment
 
 class DeepAnalyzer:
     def __init__(self, cli: ClaudeCli, s: Settings, system: str,
-                 on_done: Callable[[DeepReply], None]) -> None:
+                 on_done: Callable[[DeepReply], None],
+                 on_activity: Callable[[ClaudeActivity], None] = lambda a: None) -> None:
         self._cli, self._s, self._system, self._on_done = cli, s, system, on_done
+        self._on_activity = on_activity
         self._lock = threading.Lock()
         self._gen = 0                     # bumped by cancel(); stale results are dropped
         self._running = False
@@ -62,13 +65,24 @@ class DeepAnalyzer:
         t.join(timeout)
         return not t.is_alive()
 
+    def _emit(self, act: ClaudeActivity) -> None:
+        try:
+            self._on_activity(act)
+        except Exception:  # noqa: BLE001 - a callback must not break the call
+            pass
+
     def _run(self, gen: int, state: CaseState, last20: list[Segment],
              snippets: list[Snippet]) -> None:
         reply: DeepReply | None = None
         try:
             prompt = build_deep_prompt(state, last20, snippets)
-            res = self._cli.one_shot(prompt, system=self._system,
-                                     stage=self._s.claude.stages["deep"], purpose="deep")
+            stage = self._s.claude.stages["deep"]
+            self._emit(ClaudeActivity("deep", "start", stage.model, sent=prompt))
+            res = CallResult(False, None, "other", "call failed")
+            try:
+                res = self._cli.one_shot(prompt, system=self._system, stage=stage, purpose="deep")
+            finally:  # exactly one end per start, even when the call raises or the result is dropped
+                self._emit(ClaudeActivity("deep", "end", stage.model, ok=res.ok, usage=res.usage))
             if res.ok:
                 reply = parse_model(res.text, DeepReply)
         finally:

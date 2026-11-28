@@ -14,6 +14,7 @@ ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
 
 def make_app(tmp_path, keep_audio, transcriber_factory=None, health=None):
     s = load_settings(ROOT)
+    s.gates.auto_answer = True
     s.paths.data_dir = tmp_path / "data"
     s.audio.keep_audio = keep_audio
     client = write_wav(tmp_path / "c.wav", [(1.0, 0.3), (1.5, 0.0)])

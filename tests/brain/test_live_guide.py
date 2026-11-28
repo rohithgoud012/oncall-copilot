@@ -62,7 +62,7 @@ class FakeKb:
 
 
 class Env:
-    def __init__(self, snips=(), auth=None):
+    def __init__(self, snips=(), auth=None, auto_answer=True):
         self.sessions: list[FakeLiveSession] = []
         self.all_sent: list[str] = []
         self.replies: list[str] = []
@@ -75,11 +75,14 @@ class Env:
         self.kb = FakeKb(snips)
         self.state = CaseState()
         self.t = 0.0
+        self.activity = []
+        s = load_settings(ROOT)
+        s.gates.auto_answer = auto_answer
         self.guide = LiveGuide(
-            self._factory, TurnGate(), self.kb, self.state, load_settings(ROOT),
+            self._factory, TurnGate(), self.kb, self.state, s,
             self.updates.append, self.statuses.append,
             lambda: setattr(self, "deeper", self.deeper + 1), self.results.append,
-            auth_check=auth)
+            auth_check=auth, on_activity=self.activity.append)
 
     def _factory(self):
         s = FakeLiveSession(self)
@@ -269,13 +272,106 @@ def test_end_drops_late_result():
     assert env.guide.generation == 1
 
 
-def test_help_now_forces_turn_with_help_marker():
-    env = Env()
-    env.guide.on_segment(Segment("client", 1, 2, "ok"))
-    env.guide.help_now()
-    env.guide.tick(2.1, True, True)
-    assert env.guide.wait_idle()
-    assert "[HELP]" in env.all_sent[0]
+def make_env(auto_answer=False, slow_send=False):
+    env = Env(auto_answer=auto_answer)
+    if slow_send:
+        env.gate_event = threading.Event()
+    return env
+
+
+def test_auto_answer_off_never_fires_on_tick():
+    env = make_env(auto_answer=False)
+    env.guide.begin("t")
+    env.guide.on_segment(Segment("client", 0, 1, "my sync is broken since this morning?"))
+    for t in range(20):
+        env.guide.tick(100.0 + t, False, False)
+    env.guide.wait_idle()
+    assert len(env.all_sent) == 1 and '{"chg":0}' in env.all_sent[0]
+
+
+def test_answer_sends_unsent_finals_and_partial_snapshot():
+    env = make_env()
+    env.guide.on_segment(Segment("client", 0, 1, "There is a red icon"))
+    env.guide.on_segment(Segment("engineer", 1, 2, "Okay let me check"))
+    assert env.guide.answer_now({"client": "and it says sync", "engineer": ""}) is True
+    env.guide.wait_idle()
+    msg = env.all_sent[-1]
+    assert "C: There is a red icon\nE: Okay let me check\nC: and it says sync (still speaking)" in msg
+    assert msg.rstrip().endswith("[HELP]")
+
+
+def test_second_answer_sends_only_new_lines_and_no_old_partial():
+    env = make_env()
+    env.guide.on_segment(Segment("client", 0, 1, "There is a red icon"))
+    env.guide.answer_now({"client": "and it says sync"})
+    env.guide.wait_idle()
+    env.guide.on_segment(Segment("engineer", 1, 2, "Try signing out"))
+    assert env.guide.answer_now({}) is True
+    env.guide.wait_idle()
+    msg = env.all_sent[-1]
+    assert "E: Try signing out" in msg
+    assert "red icon" not in msg and "says sync" not in msg  # partial was never history
+
+
+def test_answer_with_nothing_new_sends_only_help():
+    env = make_env()
+    env.guide.begin("t")
+    env.guide.answer_now({})
+    env.guide.wait_idle()
+    assert env.all_sent[-1].strip() == "[HELP]"
+
+
+def test_answer_ignored_while_busy():
+    env = make_env(slow_send=True)
+    assert env.guide.answer_now({}) is True
+    assert env.guide.busy and env.guide.answer_now({}) is False
+    env.gate_event.set()
+    env.guide.wait_idle()
+    assert not env.guide.busy and len(env.all_sent) == 1
+
+
+def test_answer_ignored_when_paused_or_ended():
+    env = make_env()
+    env.fail = True
+    env.guide.begin("t")
+    assert env.guide.paused and env.guide.answer_now({}) is False
+    env2 = make_env()
+    env2.guide.end()
+    assert env2.guide.answer_now({}) is False
+
+
+def test_activity_events_for_connect_and_answer():
+    env = make_env()
+    env.guide.begin("t")
+    env.guide.answer_now({})
+    env.guide.wait_idle()
+    assert [(a.kind, a.phase) for a in env.activity] == [
+        ("connect", "start"), ("connect", "end"), ("answer", "start"), ("answer", "end")]
+    start = env.activity[2]
+    assert start.model == "haiku" and start.sent == env.all_sent[-1]
+    assert env.activity[3].ok and env.activity[3].usage is not None
+
+
+def test_failed_answer_ends_with_ok_false_once():
+    env = make_env()
+    env.guide.begin("t")
+    env.fail = True
+    env.guide.answer_now({})
+    env.guide.wait_idle()
+    assert [(a.kind, a.phase, a.ok) for a in env.activity][-1] == ("answer", "end", False)
+    assert sum(a.phase == "end" and a.kind == "answer" for a in env.activity) == 1
+    assert sum(a.phase == "start" and a.kind == "answer" for a in env.activity) == 1
+
+
+def test_end_mid_turn_still_closes_the_activity():
+    env = make_env(slow_send=True)
+    env.guide.answer_now({})
+    assert env.entered.wait(5)
+    env.guide.end()
+    env.gate_event.set()
+    env.guide._worker.join(5)
+    assert [(a.phase) for a in env.activity if a.kind == "answer"] == ["start", "end"]
+    assert env.updates == []
 
 
 def test_note_deep_rides_on_next_turn_only_and_never_triggers_one():

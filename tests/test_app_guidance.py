@@ -62,6 +62,7 @@ class Env:
 
 def make_app(tmp_path, env, health=GREEN, client_text="The checkout page keeps failing since morning"):
     s = load_settings(ROOT)
+    s.gates.auto_answer = True
     s.paths.data_dir = tmp_path / "data"
     s.timers.offline_recheck_s = 0.2
     client = write_wav(tmp_path / "c.wav", [(1.0, 0.3), (3.0, 0.0)])
@@ -188,6 +189,7 @@ def test_main_binds_hotkey_from_settings(monkeypatch, tmp_path):
     monkeypatch.setattr(bridge_mod, "Bridge", NoWindow)
     monkeypatch.setattr(entry.os, "chdir", lambda _p: None)
     s = load_settings(ROOT)
+    s.gates.auto_answer = True
     s.ui.hotkey = "ctrl+alt+h"
     s.paths.data_dir = tmp_path
     monkeypatch.setattr(entry, "load_settings", lambda _r: s)

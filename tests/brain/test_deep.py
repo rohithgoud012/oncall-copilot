@@ -117,3 +117,16 @@ def test_snapshot_taken_at_request_and_state_not_mutated():
     assert "client on VPN" in cli.prompts[0]
     assert state.hypotheses == []  # analyzer never merges; the app does
     assert len(got) == 1
+
+
+def test_deep_emits_start_and_end_even_on_failure():
+    for ok in (True, False):
+        cli = GatedCli(ok=ok)
+        acts, got = [], []
+        a = DeepAnalyzer(cli, load_settings(ROOT), SYSTEM, on_done=got.append, on_activity=acts.append)
+        assert a.request(CaseState(), LAST, [], now=0.0)
+        cli.gate.set()
+        assert a.wait(5)
+        assert [(x.kind, x.phase) for x in acts] == [("deep", "start"), ("deep", "end")]
+        assert acts[0].model == "sonnet" and acts[0].sent == cli.prompts[0]
+        assert acts[1].ok is ok and acts[1].usage is not None

@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import queue
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 
+from oncall_copilot.brain.activity import STILL_SPEAKING, ActivityKind, ClaudeActivity
 from oncall_copilot.brain.claude_cli import CallResult, LiveSession
 from oncall_copilot.brain.gates import TurnGate
 from oncall_copilot.brain.health import HealthStatus, Level
@@ -18,7 +19,7 @@ from oncall_copilot.brain.prompts import build_deep_line, build_seed_message, bu
 from oncall_copilot.brain.schemas import DeepReply, LiveReply, NextAction, parse_live_reply
 from oncall_copilot.config import Settings
 from oncall_copilot.kb.base import KnowledgeSource, SentTracker, Snippet
-from oncall_copilot.session.models import CaseState, Segment
+from oncall_copilot.session.models import CaseState, Segment, Speaker
 
 PAUSED_MESSAGE = "Guidance paused — transcript still recording"
 PREWARM_INSTRUCTION = 'Call is starting. Reply with exactly {"chg":0} and nothing else.'
@@ -60,11 +61,14 @@ class LiveGuide:
         on_result: Callable[[CallResult], None],
         auth_check: Callable[[], HealthStatus] | None = None,
         state_lock: threading.RLock | None = None,
+        on_activity: Callable[[ClaudeActivity], None] = lambda a: None,
     ) -> None:
         self._factory, self._gate, self._kb, self.state, self._s = session_factory, gate, kb, state, s
         self._on_update, self._on_status = on_update, on_status
         self._on_needs_deeper, self._on_result = on_needs_deeper, on_result
         self._auth_check = auth_check
+        self._on_activity = on_activity
+        self._model = s.claude.stages["live"].model
         self._state_lock = state_lock if state_lock is not None else threading.RLock()
         self._sent = SentTracker()
         self._lock = threading.Lock()
@@ -74,7 +78,7 @@ class LiveGuide:
         self._deep_note = ""                # one [DEEP] line for the next turn
         self._ticket = ""                   # for the rotation seed
         self._inflight = False
-        self._forced = False
+        self._connecting = False
         self._ended = False
         self.paused = False
         self.generation = 0
@@ -89,7 +93,13 @@ class LiveGuide:
         """Start the session and send the pre-warm turn. False means run transcript-only."""
         self._ticket = ticket_context[:_TICKET_MAX]
         gen = self.generation
-        return bool(self._submit(lambda: self._begin(ticket_context, gen)).result())
+        self._connecting = True
+        return bool(self._submit(lambda: self._connect(lambda: self._begin(ticket_context, gen))).result())
+
+    @property
+    def busy(self) -> bool:
+        """True while a turn or the connect is in flight."""
+        return self._inflight or self._connecting
 
     def on_segment(self, seg: Segment) -> None:
         with self._lock:
@@ -107,23 +117,36 @@ class LiveGuide:
                 self._deep_note = line
 
     def tick(self, now: float, engineer_speaking: bool, client_speaking: bool) -> None:
-        if self._ended or self.paused or self._inflight:
+        if not self._s.gates.auto_answer:
             return
         with self._lock:
-            has_new = bool(self._pending)
-        if self._forced or (has_new and self._gate.ready(now, engineer_speaking, client_speaking)):
-            forced, self._forced = self._forced, False
+            if self._ended or self.paused or self._inflight or not self._pending:
+                return
+            if not self._gate.ready(now, engineer_speaking, client_speaking):
+                return
             self._inflight = True
-            self._gate.mark_fired(now)
-            gen = self.generation
-            self._jobs.put(lambda: self._turn_job(forced, gen))
+            new, self._pending = self._pending, []
+        self._gate.mark_fired(now)
+        gen = self.generation
+        self._jobs.put(lambda: self._turn_job(new, [], False, gen))
+
+    def answer_now(self, partials: Mapping[Speaker, str]) -> bool:
+        """Engineer pressed Answer: send unsent finals plus the in-progress partials, then [HELP].
+
+        False (nothing queued) when ended, paused, or a turn or connect is in flight."""
+        with self._lock:
+            if self._ended or self.paused or self.busy:
+                return False
+            self._inflight = True
+            new, self._pending = self._pending, []
+        snap = [Segment(sp, 0.0, 0.0, txt)
+                for sp in ("client", "engineer") if (txt := partials.get(sp, "").strip())]
+        gen = self.generation
+        self._jobs.put(lambda: self._turn_job(new, snap, True, gen))
+        return True
 
     def help_now(self) -> None:
-        """Engineer pressed Help me: the next tick fires regardless of the gates."""
-        if self._ended or self.paused:
-            return
-        self._forced = True
-        self._gate.force()
+        self.answer_now({})  # alias until Task 7 rewires app.py; then removed
 
     def recheck(self) -> bool:
         """While paused: auth check plus a respawn. True means guidance resumed."""
@@ -132,7 +155,8 @@ class LiveGuide:
         if not self.paused:
             return True
         gen = self.generation
-        return bool(self._submit(lambda: self._recheck(gen)).result())
+        self._connecting = True
+        return bool(self._submit(lambda: self._connect(lambda: self._recheck(gen))).result())
 
     def end(self) -> None:
         self.generation += 1
@@ -201,6 +225,28 @@ class LiveGuide:
         self._safe(lambda: self._on_result(res))
         return res
 
+    def _emit(self, kind: ActivityKind, phase: str, sent: str = "", res: CallResult | None = None) -> None:
+        act = (ClaudeActivity(kind, "start", self._model, sent=sent) if phase == "start"
+               else ClaudeActivity(kind, "end", self._model,
+                                   ok=bool(res and res.ok), usage=res.usage if res else None))
+        self._safe(lambda: self._on_activity(act))
+
+    def _connect(self, fn: Callable[[], bool]) -> bool:
+        try:
+            return fn()
+        finally:
+            self._connecting = False
+
+    def _send_tracked(self, kind: ActivityKind, sess: LiveSession, msg: str) -> CallResult:
+        """One send bracketed by exactly one start and one end event (even if send raises)."""
+        self._emit(kind, "start")
+        res = CallResult(False, None, "other", "send failed")
+        try:
+            res = self._send(sess, msg)
+        finally:
+            self._emit(kind, "end", res=res)
+        return res
+
     def _safe(self, fn: Callable[[], object]) -> None:
         try:
             fn()
@@ -216,7 +262,7 @@ class LiveGuide:
     def _begin(self, ticket: str, gen: int) -> bool:
         sess = self._new_session()
         msg = build_turn_message([], [], ticket_context=ticket[:_TICKET_MAX]) + "\n" + PREWARM_INSTRUCTION
-        res = self._send(sess, msg)
+        res = self._send_tracked("connect", sess, msg)
         if gen != self.generation:
             return False
         if not res.ok:
@@ -224,23 +270,26 @@ class LiveGuide:
             return False
         return True
 
-    def _turn_job(self, forced: bool, gen: int) -> None:
+    def _turn_job(self, new: list[Segment], partials: list[Segment], forced: bool, gen: int) -> None:
+        started = False
+        res: CallResult | None = None
         try:
             if gen != self.generation:
                 return
             seed = self._seed()  # history before this turn's new lines
             with self._lock:
-                new, self._pending = self._pending, []
                 deep, self._deep_note = self._deep_note, ""
             sess, fresh = self._session, False
             if sess is None or not sess.alive or sess.turns >= self._s.gates.rotation_turns:
                 sess, fresh = self._new_session(), True  # rotation (or dead session)
             # snippets are chosen after any rotation: the sent-tracker is per session
-            body = self._body(new, self._kb_snippets(), forced, deep)
+            body = self._body(new, self._kb_snippets(), forced, deep, partials)
             with self._lock:
                 self._history.extend(new)
                 del self._history[:-50]
             msg = seed + "\n" + body if fresh else body
+            self._emit("answer", "start", sent=msg)
+            started = True
             res = self._send(sess, msg)
             if not res.ok and gen == self.generation:
                 if sess.alive:
@@ -248,6 +297,9 @@ class LiveGuide:
                 if not res.ok and gen == self.generation:
                     sess = self._new_session()   # respawn with the seed
                     res = self._send(sess, seed + "\n" + body)
+            # the call is over: end is emitted even if End call drops the result below
+            started = False
+            self._emit("answer", "end", res=res)
             if gen != self.generation:
                 return  # End call pressed mid-turn: drop the late result
             if not res.ok:
@@ -255,6 +307,8 @@ class LiveGuide:
                 return
             self._handle_reply(res.text or "")
         finally:
+            if started:  # an exception escaped between start and end
+                self._emit("answer", "end", res=res)
             self._inflight = False
 
     def _handle_reply(self, text: str) -> None:
@@ -286,7 +340,7 @@ class LiveGuide:
             except Exception:  # noqa: BLE001
                 return False
         sess = self._new_session()
-        res = self._send(sess, self._seed())
+        res = self._send_tracked("connect", sess, self._seed())
         if gen != self.generation:
             return False
         if not res.ok:
@@ -315,10 +369,12 @@ class LiveGuide:
         return [replace(sn, text=sn.text[:_SNIPPET_MAX]) for sn in fresh]
 
     @staticmethod
-    def _body(new: list[Segment], snips: list[Snippet], forced: bool, deep: str = "") -> str:
+    def _body(new: list[Segment], snips: list[Snippet], forced: bool, deep: str = "",
+              partials: Sequence[Segment] = ()) -> str:
         segs = [replace(sg, text=sg.text[:_LINE_MAX]) for sg in new]
-        body = build_turn_message(segs, snips, forced=forced, deep=deep)
+        tail = [replace(sg, text=sg.text[:_LINE_MAX] + STILL_SPEAKING) for sg in partials]
+        body = build_turn_message(segs + tail, snips, forced=forced, deep=deep)
         while len(body) > _BODY_MAX and len(segs) > 1:
             segs.pop(0)  # drop oldest lines first
-            body = build_turn_message(segs, snips, forced=forced, deep=deep)
+            body = build_turn_message(segs + tail, snips, forced=forced, deep=deep)
         return body[:_BODY_MAX]

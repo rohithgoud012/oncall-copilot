@@ -34,6 +34,7 @@ def settings(monkeypatch, tmp_path):
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "json:" + PAYLOAD)
     monkeypatch.setenv("FAKE_CLAUDE_ARGV_LOG", str(tmp_path / "argv.jsonl"))
     s = load_settings(ROOT)
+    s.gates.auto_answer = True
     s.claude.cli = [sys.executable, str(FAKE)]
     return s
 
