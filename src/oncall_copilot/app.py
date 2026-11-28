@@ -33,8 +33,8 @@ from oncall_copilot.kb.local_bm25 import LocalBM25Source
 from oncall_copilot.ui import clipboard
 from oncall_copilot.session.models import CallSession, Segment, Speaker
 from oncall_copilot.session.store import CallStore
-from oncall_copilot.stt import ensure_whisper_model, make_transcriber, model_dir
-from oncall_copilot.stt.acquire import is_ready
+from oncall_copilot.stt import ensure_whisper_model, make_transcriber, whisper_model_dir
+from oncall_copilot.stt.acquire import whisper_is_ready
 from oncall_copilot.stt.base import Transcriber
 from oncall_copilot.ui.model import PanelModel
 
@@ -251,9 +251,9 @@ class App:
 
     def _prepare_model(self) -> None:
         """First run: fetch the speech model into data_dir/models if it is missing."""
-        if self._model_export is None or self.settings.stt.backend != "openvino":
+        if self._model_export is None:
             return
-        if is_ready(model_dir(self.settings)):
+        if whisper_is_ready(whisper_model_dir(self.settings)):
             return
         if self._fix_cue is None:  # never hide the red "fix this" line
             self.model.set_cue(PREPARING_SPEECH)

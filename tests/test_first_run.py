@@ -6,7 +6,7 @@ from oncall_copilot.app import PREPARING_SPEECH, SPEECH_FALLBACK, App
 from oncall_copilot.brain.health import HealthStatus, Level
 from oncall_copilot.config import load_settings
 from oncall_copilot.session.store import CallStore
-from oncall_copilot.stt import ensure_whisper_model, model_dir
+from oncall_copilot.stt import ensure_whisper_model, whisper_model_dir
 from oncall_copilot.stt.acquire import REQUIRED_FILES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,8 +30,8 @@ def test_model_exported_once(tmp_path):
 
     d = ensure_whisper_model(s, export)
     d2 = ensure_whisper_model(s, export)
-    assert d == d2 == model_dir(s)
-    assert calls == [(s.stt.model, model_dir(s))]
+    assert d == d2 == whisper_model_dir(s)
+    assert calls == [("whisper-small.en", whisper_model_dir(s))]
 
 
 def test_export_failure_falls_back_message(tmp_path):

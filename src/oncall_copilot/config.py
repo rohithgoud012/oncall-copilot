@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -65,8 +66,12 @@ class VadCfg(_Strict):
 
 
 class SttCfg(_Strict):
-    backend: str = "openvino"
-    model: str = "whisper-small.en"
+    backend: Literal["sherpa_streaming", "openvino"] = "sherpa_streaming"
+    model: str = "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25"
+    endpoint_silence_s: float = 1.0
+    max_line_s: float = 20.0
+    num_threads: int = 2
+    # legacy Whisper settings, unused by the streaming engine
     device: str = "CPU"
     fallback_device: str = "CPU"
 
@@ -90,6 +95,7 @@ class GatesCfg(_Strict):
     quiet_s: float = 1.0
     rotation_turns: int = 25
     deep_cooldown_s: float = 60
+    auto_answer: bool = False
     backchannels: list[str] = Field(default_factory=lambda: list(DEFAULT_BACKCHANNEL))
 
 
@@ -100,7 +106,7 @@ class TimersCfg(_Strict):
 
 
 class UiCfg(_Strict):
-    width: int = 380
+    width: int = 900
     always_on_top: bool = True
     hotkey: str = "ctrl+shift+space"
 

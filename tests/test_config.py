@@ -32,7 +32,7 @@ def test_defaults_match_spec(tmp_path):
     assert s.timers.end_call_suggest_s == 45
     assert s.audio.keep_audio is False
     # CPU by default: measured faster than this laptop's iGPU (GPU stays a setting)
-    assert s.stt.model == "whisper-small.en" and s.stt.device == "CPU"
+    assert s.stt.device == "CPU"
     assert s.stt.fallback_device == "CPU"
     assert s.paths.data_dir.name == "OnCallCopilot"
 
@@ -82,3 +82,11 @@ def test_gate_and_hotkey_defaults_match_spec():
         for k in ("live", "deep", "report", "ping")}}})
     assert bare.ui.hotkey == "ctrl+shift+space"
     assert bare.gates.backchannels == list(DEFAULT_BACKCHANNEL)
+
+
+def test_defaults_for_streaming_and_manual_answer():
+    s = load_settings(PROJECT_ROOT)
+    assert s.stt.backend == "sherpa_streaming" and s.stt.model.startswith("sherpa-onnx-")
+    assert s.stt.endpoint_silence_s == 1.0 and s.stt.max_line_s == 20.0 and s.stt.num_threads == 2
+    assert s.gates.auto_answer is False
+    assert s.ui.width == 900

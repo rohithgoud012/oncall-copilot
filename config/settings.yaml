@@ -8,8 +8,11 @@ vad:
   silence_ms: 600
   max_utterance_ms: 15000
 stt:
-  backend: openvino
-  model: whisper-small.en
+  backend: sherpa_streaming
+  model: sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25
+  endpoint_silence_s: 1.0
+  max_line_s: 20.0
+  num_threads: 2
   device: CPU             # CPU or GPU; CPU loads in ~4 s vs ~37 s and keeps up better on the target laptop
   fallback_device: CPU
 claude:
@@ -25,13 +28,14 @@ gates:
   quiet_s: 1.0
   rotation_turns: 25
   deep_cooldown_s: 60
+  auto_answer: false
   backchannels: ["ok", "okay", "yeah", "yes", "sure", "mm-hmm", "mhm", "uh-huh", "right", "thanks", "thank you", "one sec", "hold on", "got it"]
 timers:
   idle_auth_check_s: 600
   offline_recheck_s: 30
   end_call_suggest_s: 45
 ui:
-  width: 380
+  width: 900
   always_on_top: true
   hotkey: ctrl+shift+space
 paths:
