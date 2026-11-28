@@ -70,7 +70,7 @@ def test_live_transcript_reaches_drawer(tmp_path):
     app.wait_until_done(20)
     v = app.model.to_view()
     assert v["mode"] == "live"
-    assert [t["speaker"] for t in v["drawer"]["transcript"]] == ["client", "engineer"]
+    assert [t["speaker"] for t in v["transcript"]] == ["client", "engineer"]
     app.end_call()
 
 
@@ -460,7 +460,7 @@ def test_red_health_runs_transcript_only(tmp_path):
     assert env.sessions == [] and app._guide is None  # LiveGuide.begin never ran
     v = app.model.to_view()
     assert v["transcript_only"] is True
-    assert [t["speaker"] for t in v["drawer"]["transcript"]] == ["client"]  # pipeline ran
+    assert [t["speaker"] for t in v["transcript"]] == ["client"]  # pipeline ran
     app.end_call()
 
 
@@ -526,9 +526,9 @@ def test_late_segment_from_ended_call_never_reaches_next_call(tmp_path):
     app.end_call()
     app.start_call("b")
     app.wait_until_done(20)
-    before = app.model.to_view()["drawer"]["transcript"]
+    before = app.model.to_view()["transcript"]
     app._on_segment(first, Segment("client", 9.0, 10.0, "late words"))  # worker outlived stop()
-    assert app.model.to_view()["drawer"]["transcript"] == before
+    assert app.model.to_view()["transcript"] == before
     assert first.segments[-1].text == "late words"  # still kept in its own call's transcript
     app.end_call()
 

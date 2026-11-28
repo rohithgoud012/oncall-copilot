@@ -6,10 +6,11 @@ import threading
 import time
 from typing import Callable, Literal
 
+from oncall_copilot.brain.activity import ClaudeActivity
 from oncall_copilot.brain.health import HealthStatus, Level
 from oncall_copilot.brain.live import GuidanceStatus, GuidanceUpdate
 from oncall_copilot.brain.schemas import DeepReply, Report
-from oncall_copilot.session.models import Segment
+from oncall_copilot.session.models import Segment, Speaker
 
 Mode = Literal["idle", "live", "post_call"]
 WRITING_REPORT = "Writing report..."
@@ -17,7 +18,8 @@ NOTICE_S = 5.0  # a transient notice (e.g. "Audio device changed") shows this lo
 
 
 def _empty_post() -> dict:
-    return {"summary": "", "next_steps": [], "email": "", "ticket_note": "", "report_pending": False}
+    return {"summary": "", "next_steps": [], "email": "", "ticket_note": "", "report_pending": False,
+            "writing": False}
 
 
 def _three_lines(summary: str) -> str:
@@ -44,6 +46,16 @@ class PanelModel:
         self._transcript: list[dict] = []
         self._post = _empty_post()
         self._reset_guidance()
+        self._reset_live()
+
+    def _reset_live(self) -> None:
+        self._partials = {"client": "", "engineer": ""}
+        self._speaking = {"client": False, "engineer": False}
+        self._busy: dict[str, dict] = {}  # kind -> {model, started}; insertion order = oldest first
+        self._last: dict | None = None
+        self._saw: dict | None = None
+        self._deeper_hint = False
+        self._lag_s = 0.0
 
     def _reset_guidance(self) -> None:
         self._say = ""
@@ -56,8 +68,6 @@ class PanelModel:
         self._steps: list[str] = []
         self._done: list[str] = []
         self._changed_fields: list[str] = []
-        self._pending_guidance: GuidanceUpdate | None = None
-        self._pending_deep: DeepReply | None = None
 
     def subscribe(self, callback: Callable[[], None]) -> None:
         self._subs.append(callback)
@@ -80,6 +90,7 @@ class PanelModel:
             self._cue = self._notice = None
             self._drawer_open = False
             self.engineer_speaking = False
+            self._reset_live()
             self._post = _empty_post()
             self._reset_guidance()
         self._changed()
@@ -94,7 +105,8 @@ class PanelModel:
             self._cue = self._notice = None
             self._drawer_open = False
             self.engineer_speaking = False
-            self._post = {**_empty_post(), "summary": WRITING_REPORT}
+            self._reset_live()
+            self._post = {**_empty_post(), "summary": WRITING_REPORT, "writing": True}
             self._reset_guidance()
         self._changed()
 
@@ -105,7 +117,8 @@ class PanelModel:
             self._post = {
                 "summary": _three_lines(r.summary),
                 "next_steps": [{"text": s.text, "owner": s.owner} for s in r.next_steps],
-                "email": r.client_email, "ticket_note": r.ticket_note, "report_pending": False}
+                "email": r.client_email, "ticket_note": r.ticket_note, "report_pending": False,
+                "writing": False}
         self._changed()
 
     def set_report_pending(self, pending: bool = True) -> None:
@@ -114,7 +127,8 @@ class PanelModel:
             if self.mode != "post_call":
                 return
             self._post = {**_empty_post(),
-                          "summary": "" if pending else WRITING_REPORT, "report_pending": pending}
+                          "summary": "" if pending else WRITING_REPORT,
+                          "report_pending": pending, "writing": not pending}
         self._changed()
 
     def end_call(self) -> None:
@@ -127,6 +141,7 @@ class PanelModel:
             self._cue = self._notice = None
             self._drawer_open = False
             self.engineer_speaking = False
+            self._reset_live()
             self._reset_guidance()
         self._changed()
 
@@ -137,52 +152,78 @@ class PanelModel:
 
     def add_segment(self, seg: Segment) -> None:
         with self._lock:
-            self._transcript.append({"speaker": seg.speaker, "text": seg.text})
+            self._transcript.append({"speaker": seg.speaker, "text": seg.text, "sent": False})
+            self._partials[seg.speaker] = ""
         self._changed()
 
-    def set_engineer_speaking(self, b: bool) -> None:
+    def set_partial(self, speaker: Speaker, text: str) -> None:
         with self._lock:
-            self.engineer_speaking = b
-            if not b:
-                self._flush_pending()
+            self._partials[speaker] = text
         self._changed()
 
-    # -- guidance: nothing changes on screen while the engineer is speaking ----
+    def transcript_len(self) -> int:
+        with self._lock:
+            return len(self._transcript)
+
+    def mark_sent(self, n: int) -> None:
+        with self._lock:
+            for line in self._transcript[:n]:
+                line["sent"] = True
+        self._changed()
+
+    def set_speaking(self, speaker: Speaker, on: bool) -> None:
+        with self._lock:
+            self._speaking[speaker] = on
+            if speaker == "engineer":
+                self.engineer_speaking = on
+        self._changed()
+
+    def set_engineer_speaking(self, b: bool) -> None:  # alias until app.py moves to set_speaking
+        self.set_speaking("engineer", b)
+
+    def set_deeper_hint(self, on: bool) -> None:
+        with self._lock:
+            self._deeper_hint = on
+        self._changed()
+
+    def set_lag(self, seconds: float) -> None:
+        """Store the lag; re-render only when what is shown (whole seconds, over 2 s) changes."""
+        def shown(x: float) -> int:
+            return round(x) if x > 2.0 else 0
+        with self._lock:
+            changed = shown(seconds) != shown(self._lag_s)
+            self._lag_s = seconds
+        if changed:
+            self._changed()
+
+    def claude_activity(self, a: ClaudeActivity) -> None:
+        with self._lock:
+            if self.mode != "live":
+                return  # late event after End call
+            if a.phase == "start":
+                self._busy.pop(a.kind, None)
+                self._busy[a.kind] = {"model": a.model, "started": self._clock()}
+                if a.kind in ("answer", "deep"):
+                    self._saw = {"text": a.sent, "model": a.model, "input_tokens": 0,
+                                 "cached_tokens": 0, "output_tokens": 0, "wall_s": 0.0}
+                if a.kind == "deep":
+                    self._deeper_hint = False
+            else:
+                self._busy.pop(a.kind, None)
+                u = a.usage
+                wall_s = round(u.wall_ms / 1000, 2) if u else 0.0
+                self._last = {"kind": a.kind, "ok": a.ok, "wall_s": wall_s}
+                if u and a.kind in ("answer", "deep") and self._saw is not None:
+                    self._saw.update(
+                        input_tokens=u.input_tokens + u.cache_read + u.cache_creation,
+                        cached_tokens=u.cache_read, output_tokens=u.output_tokens, wall_s=wall_s)
+        self._changed()
+
+    # -- guidance: shown at once (the engineer asked for it) --------------------
     def apply_guidance(self, u: GuidanceUpdate) -> None:
         with self._lock:
             if self.mode != "live":
                 return  # late result after End call
-            self._pending_guidance = u  # only the latest pending update survives
-            self._flush_pending()
-        self._changed()
-
-    def apply_deep(self, r: DeepReply) -> None:
-        with self._lock:
-            if self.mode != "live":
-                return
-            self._pending_deep = r
-            self._flush_pending()
-        self._changed()
-
-    def apply_status(self, st: GuidanceStatus) -> None:
-        """Paused/resumed uses the cue line; a connectivity warning is not held back."""
-        with self._lock:
-            if self.mode != "live":
-                return
-            self._status_cue = st.message if st.paused else None
-        self._changed()
-
-    def mark_asked(self, text: str) -> None:
-        key = " ".join(text.lower().split())
-        with self._lock:
-            self._alt = [a for a in self._alt if " ".join(a.lower().split()) != key]
-        self._changed()
-
-    def _flush_pending(self) -> None:
-        if self.engineer_speaking:
-            return
-        u, self._pending_guidance = self._pending_guidance, None
-        if u is not None:
             changed: list[str] = []
             if u.say is not None and u.say != self._say:
                 self._say = u.say
@@ -199,11 +240,30 @@ class PanelModel:
             seen = {f.lower() for f in self._facts}
             self._facts += [f for f in u.facts if f.lower() not in seen]
             self._changed_fields = changed
-        d, self._pending_deep = self._pending_deep, None
-        if d is not None:
-            self._likely = d.hypotheses[0].text if d.hypotheses else ""
-            self._steps = list(d.next_steps)
-            self._done = list(d.ruled_out)
+        self._changed()
+
+    def apply_deep(self, r: DeepReply) -> None:
+        with self._lock:
+            if self.mode != "live":
+                return
+            self._likely = r.hypotheses[0].text if r.hypotheses else ""
+            self._steps = list(r.next_steps)
+            self._done = list(r.ruled_out)
+        self._changed()
+
+    def apply_status(self, st: GuidanceStatus) -> None:
+        """Paused/resumed uses the cue line; a connectivity warning is not held back."""
+        with self._lock:
+            if self.mode != "live":
+                return
+            self._status_cue = st.message if st.paused else None
+        self._changed()
+
+    def mark_asked(self, text: str) -> None:
+        key = " ".join(text.lower().split())
+        with self._lock:
+            self._alt = [a for a in self._alt if " ".join(a.lower().split()) != key]
+        self._changed()
 
     def set_cue(self, text: str | None) -> None:
         with self._lock:
@@ -251,8 +311,17 @@ class PanelModel:
                     "troubleshooting": {"likely": self._likely, "steps": list(self._steps),
                                         "done": list(self._done)},
                     "facts": list(self._facts),
-                    "transcript": list(self._transcript),
                 },
+                "transcript": [dict(t) for t in self._transcript],
+                "partials": dict(self._partials),
+                "speaking": dict(self._speaking),
+                "claude": {"busy": [{"kind": k, "model": v["model"],
+                                     "elapsed_s": round(self._clock() - v["started"], 1)}
+                                    for k, v in self._busy.items()],
+                           "last": dict(self._last) if self._last else None},
+                "saw": dict(self._saw) if self._saw else None,
+                "deeper_hint": self._deeper_hint,
+                "lag_s": self._lag_s,
                 "transcript_only": self._transcript_only,
                 "post": {**self._post, "next_steps": [dict(s) for s in self._post["next_steps"]]},
             }

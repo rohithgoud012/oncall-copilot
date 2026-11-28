@@ -43,7 +43,7 @@ LIVE_VIEW = {
     "next": {"kind": "", "text": "", "kb": False}, "cue": None, "changed": [],
     "drawer_open": False, "transcript_only": False,
     "drawer": {"alt": [], "troubleshooting": {"likely": "", "steps": [], "done": []},
-               "facts": [], "transcript": []},
+               "facts": []}, "transcript": [],
     "post": {"summary": "", "next_steps": [], "email": "", "ticket_note": "",
              "report_pending": False},
 }

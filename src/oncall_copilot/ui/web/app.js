@@ -123,7 +123,7 @@ window.render = function (v) {
   fillList("steps", null, ts.steps.map((d) => "Next: " + d));
   fillList("done", null, ts.done.map((d) => "Ruled out: " + d));
   fillList("facts", "g-facts", v.drawer.facts);
-  renderTranscript(v.drawer.transcript);
+  renderTranscript(v.transcript);
 };
 
 function tick() {

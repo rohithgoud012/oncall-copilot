@@ -110,7 +110,7 @@ def test_red_health_is_transcript_only_no_live_session(tmp_path):
     start(app)
     app.wait_until_done(15)
     assert env.sessions == [] and app.model.to_view()["say"] == ""
-    assert [t["speaker"] for t in app.model.to_view()["drawer"]["transcript"]] == ["client"]
+    assert [t["speaker"] for t in app.model.to_view()["transcript"]] == ["client"]
     app.end_call()
 
 
