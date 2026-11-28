@@ -73,16 +73,18 @@ class SherpaStream:
         return events
 
     def flush(self) -> list[SpeechEvent]:
-        """Finalize the in-progress line, if any. Terminal: the stream takes no more audio after."""
+        """Finalize the in-progress line, if any. The stream stays usable afterwards."""
         if not self._last:
             return []
-        # Pad with silence so the decoder emits the tail, then close the input.
+        # Close the old stream's input so the decoder emits the tail, then replace it with a fresh one
+        # (input_finished is not cleared by reset, so the old stream cannot take more audio).
         self._s.accept_waveform(SAMPLE_RATE, np.zeros(int(0.8 * SAMPLE_RATE), np.float32))
         self._s.input_finished()
         self._decode()
         text = self._text() or self._last
         ev = SpeechEvent("final", text, self._start, self._end)
-        self._reset()
+        self._s = self._rec.create_stream()
+        self._last = ""
         return [ev]
 
     def _reset(self) -> None:

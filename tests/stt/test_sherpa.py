@@ -55,3 +55,14 @@ def test_flush_turns_partial_into_final(engine):
     out = st.flush()
     assert [e.kind for e in out] == ["final"] and out[0].text
     assert st.flush() == []
+
+
+def test_stream_usable_after_flush(engine):
+    audio = read_wav()
+    st = engine.new_stream()
+    feed(st, audio[: int(2.6 * SR)])
+    assert [e.kind for e in st.flush()] == ["final"]
+    events = feed(st, audio, 10.0) + feed(st, np.zeros(2 * SR, np.float32), 10.0 + len(audio) / SR)
+    kinds = [e.kind for e in events]
+    assert "partial" in kinds and "final" in kinds
+    assert all(e.start >= 10.0 for e in events)

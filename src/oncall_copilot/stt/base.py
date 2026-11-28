@@ -27,7 +27,7 @@ class SpeechStream(Protocol):
         ...
 
     def flush(self) -> list[SpeechEvent]:
-        """Finalize an in-progress line (end of source / device error)."""
+        """Finalize an in-progress line (end of source / device error). The stream stays usable afterwards."""
         ...
 
 
