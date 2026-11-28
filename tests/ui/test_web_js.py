@@ -2,6 +2,7 @@
 import json
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -89,7 +90,8 @@ needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="Node.js no
 
 
 def run(v, click=""):
-    return run_app_js(Path(__import__("tempfile").mkdtemp()), v, click)
+    with tempfile.TemporaryDirectory() as d:
+        return run_app_js(Path(d), v, click)
 
 
 @needs_node
@@ -99,7 +101,7 @@ def test_ticket_text_cleared_once_the_call_is_live(tmp_path):
     assert res["value"] == "" and res["open"] is False  # the next call starts blank
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js not installed")
+@needs_node
 def test_pending_report_text_is_neutral(tmp_path):
     view = dict(LIVE_VIEW, mode="post_call",
                 post=dict(LIVE_VIEW["post"], report_pending=True))
@@ -180,6 +182,7 @@ def test_deeper_hint_visible():
     on = run(view(deeper_hint=True))
     assert on["deeper-hint"] == "Claude suggests: Think deeper" and on["deeper-hint.hidden"] is False
     assert run(view())["deeper-hint.hidden"] is True
+    assert run(view(deeper_hint=True), "deeper-hint")["calls"][-1] == "think_deeper"
 
 
 @needs_node

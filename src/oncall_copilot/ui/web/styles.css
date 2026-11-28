@@ -95,5 +95,5 @@ main { flex: 1; padding: 18px 16px; overflow: hidden; }
 #saw-meta { margin-top: 4px; }
 .btn.wide { width: 100%; font-weight: 600; margin-top: 4px; }
 .btn.primary:disabled { background: #2a3a55; border-color: #2a3a55; color: #9fb3cf; opacity: 1; }
-.hint { margin-left: 8px; color: var(--amber); font-size: 12px; }
+.hint { color: var(--amber); font-size: 12px; cursor: pointer; text-decoration: underline; align-self: flex-start; background: none; border: 0; padding: 0; font-family: inherit; }
 #more { align-self: flex-start; color: var(--muted); font-size: 12px; }

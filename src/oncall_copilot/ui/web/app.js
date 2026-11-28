@@ -191,6 +191,7 @@ $("start").addEventListener("click", () => {
 });
 $("end").addEventListener("click", () => api().end_call());
 $("answer").addEventListener("click", () => api().answer());
+$("deeper-hint").addEventListener("click", () => api().think_deeper());
 $("deeper").addEventListener("click", () => api().think_deeper());
 $("more").addEventListener("click", () => api().toggle_drawer());
 $("copy-email").addEventListener("click", (e) => copyThen(e.currentTarget, "email"));
