@@ -8,7 +8,7 @@ from oncall_copilot.ui.model import PanelModel
 
 KEYS = {"mode", "status", "timer_s", "say", "next", "cue", "drawer_open", "drawer",
         "transcript_only", "post", "changed", "transcript", "partials", "speaking", "claude",
-        "saw", "deeper_hint", "lag_s"}
+        "saw", "deeper_hint", "lag_s", "guidance"}
 
 
 class Clock:
@@ -377,3 +377,17 @@ def test_notice_default_lifetime_is_short():
     assert m.to_view()["cue"] == "Audio device changed"
     now[0] = 6.0
     assert m.to_view()["cue"] is None
+
+
+def test_guidance_key_on_off_paused():
+    m = live_model()
+    assert m.to_view()["guidance"] == "on"
+    m.apply_status(GuidanceStatus(True, "Guidance paused"))
+    assert m.to_view()["guidance"] == "paused"
+    m.apply_status(GuidanceStatus(False, ""))
+    assert m.to_view()["guidance"] == "on"
+    m.apply_status(GuidanceStatus(True, "Guidance paused"))
+    m.start_call()  # a new call starts with guidance on again
+    assert m.to_view()["guidance"] == "on"
+    m.set_transcript_only(True)  # no guide at all: transcript-only call
+    assert m.to_view()["guidance"] == "off"

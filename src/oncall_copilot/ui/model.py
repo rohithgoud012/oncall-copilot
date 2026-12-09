@@ -63,6 +63,7 @@ class PanelModel:
         self._next = {"kind": "", "text": "", "kb": False}
         self._guidance_cue: str | None = None
         self._status_cue: str | None = None
+        self._paused = False
         self._alt: list[str] = []
         self._facts: list[str] = []
         self._likely = ""
@@ -257,6 +258,7 @@ class PanelModel:
             if self.mode != "live":
                 return
             self._status_cue = st.message if st.paused else None
+            self._paused = st.paused
         self._changed()
 
     def mark_asked(self, text: str) -> None:
@@ -323,5 +325,7 @@ class PanelModel:
                 "deeper_hint": self._deeper_hint,
                 "lag_s": self._lag_s,
                 "transcript_only": self._transcript_only,
+                "guidance": ("off" if self._transcript_only
+                             else "paused" if self._paused else "on"),
                 "post": {**self._post, "next_steps": [dict(s) for s in self._post["next_steps"]]},
             }

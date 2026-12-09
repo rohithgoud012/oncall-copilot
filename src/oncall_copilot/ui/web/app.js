@@ -60,7 +60,9 @@ let busyModel = "";
 
 function busyLabel(s) { return "Asking Claude \u00b7 " + busyModel + " \u00b7 " + s.toFixed(1) + "s"; }
 
-function renderClaude(c) {
+const GUIDANCE_LABEL = { off: "Guidance off", paused: "Guidance paused" };
+
+function renderClaude(c, guidance) {
   const busyList = c.busy || [];
   const b = busyList[0] || null;
   $("spin-claude").hidden = !b;
@@ -74,8 +76,9 @@ function renderClaude(c) {
   $("strip-claude").textContent = label;
   const lock = busyList.some((x) => x.kind === "answer" || x.kind === "connect");
   const btn = $("answer");
-  btn.disabled = lock;
-  btn.textContent = lock ? "Asking Claude\u2026" : "Answer (Ctrl+Shift+Space)";
+  const off = GUIDANCE_LABEL[guidance]; // no guide, or guidance paused: Answer can't work
+  btn.disabled = lock || !!off;
+  btn.textContent = lock ? "Asking Claude\u2026" : off || "Answer (Ctrl+Shift+Space)";
   const answering = busyList.some((x) => x.kind === "answer");
   $("say-spin").hidden = !answering;
   $("say-card").classList.toggle("stale", answering);
@@ -106,7 +109,7 @@ function renderStrip(v) {
   const behind = v.lag_s > 2;
   $("strip-stt").textContent = behind ? "Transcription behind by " + Math.round(v.lag_s) + " s" : "Transcribing live";
   $("strip-stt").classList.toggle("warn", behind);
-  renderClaude(v.claude);
+  renderClaude(v.claude, v.guidance);
 }
 
 function renderPost(p) {

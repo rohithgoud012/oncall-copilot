@@ -69,6 +69,7 @@ LIVE_VIEW = {
                "facts": []}, "transcript": [],
     "partials": {"client": "", "engineer": ""}, "speaking": {"client": False, "engineer": False},
     "claude": {"busy": [], "last": None}, "saw": None, "deeper_hint": False, "lag_s": 0.0,
+    "guidance": "on",
     "post": {"summary": "", "next_steps": [], "email": "", "ticket_note": "",
              "report_pending": False, "writing": False},
 }
@@ -224,3 +225,13 @@ def test_post_writing_spinner():
     post = dict(LIVE_VIEW["post"], writing=True)
     assert run(view(mode="post_call", post=post))["post-spin.hidden"] is False
     assert run(view(mode="post_call"))["post-spin.hidden"] is True
+
+
+@needs_node
+def test_answer_disabled_when_guidance_off_or_paused():
+    off = run(view(guidance="off", transcript_only=True))
+    assert off["answer"] == "Guidance off" and off["answer.disabled"] is True
+    paused = run(view(guidance="paused"))
+    assert paused["answer"] == "Guidance paused" and paused["answer.disabled"] is True
+    on = run(view(guidance="on"))
+    assert on["answer"] == "Answer (Ctrl+Shift+Space)" and on["answer.disabled"] is False
