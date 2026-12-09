@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 from oncall_copilot import config as cfg
-from oncall_copilot.app import PREPARING_SPEECH, SPEECH_UNAVAILABLE, App
+from oncall_copilot.app import PREPARING_SPEECH, SPEECH_UNAVAILABLE_CUE, App
 from oncall_copilot.brain.health import HealthStatus, Level
 from oncall_copilot.config import load_settings
 from oncall_copilot.session.store import CallStore
@@ -50,7 +50,8 @@ def test_fetch_failure_shows_speech_unavailable(tmp_path):
               health_fn=lambda: GREEN)
     app.startup().join(5)
     app._get_engine()
-    assert app.model.to_view()["cue"] == SPEECH_UNAVAILABLE == "Speech model unavailable"
+    assert app.model.to_view()["cue"] == SPEECH_UNAVAILABLE_CUE == (
+        "Speech model unavailable — Check the internet connection and restart")
 
 
 def test_first_run_fetches_model_with_preparing_cue(tmp_path):

@@ -39,8 +39,8 @@ question. **Think deeper** runs a Sonnet troubleshooting analysis.
 The speech model is not bundled. On first run the panel shows "Preparing speech model..." while
 the sherpa-onnx streaming model `sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25`
 is downloaded from the sherpa-onnx GitHub releases into `%APPDATA%/OnCallCopilot/models` (internet
-needed once). If that fails the cue reads "Speech model unavailable" and the call has no
-transcript. Run
+needed once). If that fails the cue reads "Speech model unavailable — Check the internet
+connection and restart" and the call has no transcript. Run
 `oncall-copilot health` to check the Claude connection (GREEN = ready). Calls, logs
 (`oncall.log`) and usage live in `%APPDATA%/OnCallCopilot`.
 

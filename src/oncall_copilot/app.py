@@ -40,6 +40,8 @@ from oncall_copilot.ui.model import PanelModel
 
 _log = logging.getLogger(__name__)
 SPEECH_UNAVAILABLE = "Speech model unavailable"
+SPEECH_FIX = "Check the internet connection and restart"
+SPEECH_UNAVAILABLE_CUE = f"{SPEECH_UNAVAILABLE} — {SPEECH_FIX}"  # the red line carries its fix
 LOADING_SPEECH = "Loading speech model..."
 PREPARING_SPEECH = "Preparing speech model…"
 AUDIO_UNAVAILABLE = "Audio unavailable"
@@ -261,7 +263,7 @@ class App:
         except Exception:
             _log.exception("speech model download failed")
             if self._fix_cue is None:
-                self.model.set_cue(SPEECH_UNAVAILABLE)
+                self.model.set_cue(SPEECH_UNAVAILABLE_CUE)
             return
         if self.model.to_view()["cue"] == PREPARING_SPEECH:
             self.model.set_cue(None)
@@ -295,7 +297,7 @@ class App:
             if self._cs is not cs:
                 return  # call ended while the model loaded
             if engine is None:
-                self.model.set_cue(SPEECH_UNAVAILABLE)
+                self.model.set_cue(SPEECH_UNAVAILABLE_CUE)
                 return
             if self.model.to_view()["cue"] == LOADING_SPEECH:
                 self.model.set_cue(None)

@@ -83,7 +83,8 @@ def test_engine_load_failure_shows_speech_unavailable(tmp_path):
     app.startup().join(5)
     app.start_call("")
     v = app.model.to_view()
-    assert v["mode"] == "live" and v["cue"] == "Speech model unavailable"
+    assert v["mode"] == "live"
+    assert v["cue"] == "Speech model unavailable — Check the internet connection and restart"
     app.end_call()
     assert app.model.to_view()["mode"] == "post_call"
 
