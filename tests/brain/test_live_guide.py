@@ -399,3 +399,38 @@ def test_rotation_seed_includes_ticket():
         env.say(f"{LONG} number {i}")
     resume = [m for m in env.all_sent if m.startswith("[RESUME]")]
     assert resume and "INC-777" in resume[0]
+
+
+def test_long_turn_keeps_help_marker_and_still_speaking():
+    """A long Answer turn is cut by dropping whole parts, never by slicing [HELP] off."""
+    from oncall_copilot.brain.live import _BODY_MAX
+    snips = [Snippet(f"s{i}", "doc", "sec", chr(ord("a") + i) * 600, 1.0 - i / 10) for i in range(3)]
+    partials = [Segment("client", 5, 6, "p" * 418), Segment("engineer", 5, 6, "q" * 418)]
+    lines = [Segment("client", 0, 4, "l" * 400)]
+    deep = "[DEEP] " + "d" * 193
+    body = LiveGuide._body(lines, snips, True, deep, partials)
+    assert len(body) <= _BODY_MAX
+    assert body.rstrip().endswith("[HELP]")
+    assert body.count(" (still speaking)") == 2
+    assert "[KB s0]" in body and "[KB s2]" not in body  # lowest-ranked snippets go first
+    assert deep in body and "l" * 400 in body
+
+
+def test_oversized_deep_line_is_shortened_not_help():
+    from oncall_copilot.brain.live import _BODY_MAX
+    partials = [Segment("client", 5, 6, "p" * 400)]
+    body = LiveGuide._body([Segment("client", 0, 4, "hello")], [], True, "[DEEP] " + "d" * 5000,
+                           partials)
+    assert len(body) <= _BODY_MAX
+    assert body.rstrip().endswith("[HELP]")
+    assert "p" * 400 + " (still speaking)" in body and "[DEEP] ddd" in body
+
+
+def test_line_texts_shortened_last_and_suffix_kept(monkeypatch):
+    import oncall_copilot.brain.live as live_mod
+    monkeypatch.setattr(live_mod, "_BODY_MAX", 300)
+    body = LiveGuide._body([Segment("client", 0, 1, "a" * 400), Segment("client", 1, 2, "b" * 400)],
+                           [], True, "", [Segment("engineer", 1, 2, "c" * 400)])
+    assert len(body) <= 300
+    assert "aaaa" not in body  # the oldest line went first
+    assert body.rstrip().endswith(" (still speaking)\n[HELP]")

@@ -368,10 +368,35 @@ class LiveGuide:
     @staticmethod
     def _body(new: list[Segment], snips: list[Snippet], forced: bool, deep: str = "",
               partials: Sequence[Segment] = ()) -> str:
+        """Build the turn within _BODY_MAX without ever slicing the finished text, so the
+        trailing [HELP] and the " (still speaking)" suffix always survive. Over budget it
+        drops the oldest lines (keeping one), then the lowest-ranked snippets, then shortens
+        the [DEEP] line, then the line and partial texts."""
         segs = [replace(sg, text=sg.text[:_LINE_MAX]) for sg in new]
-        tail = [replace(sg, text=sg.text[:_LINE_MAX] + STILL_SPEAKING) for sg in partials]
-        body = build_turn_message(segs + tail, snips, forced=forced, deep=deep)
+        tail = [replace(sg, text=sg.text[:_LINE_MAX]) for sg in partials]
+        snips = list(snips)
+
+        def build() -> str:
+            live = [replace(sg, text=sg.text + STILL_SPEAKING) for sg in tail]
+            return build_turn_message(segs + live, snips, forced=forced, deep=deep)
+
+        body = build()
         while len(body) > _BODY_MAX and len(segs) > 1:
-            segs.pop(0)  # drop oldest lines first
-            body = build_turn_message(segs + tail, snips, forced=forced, deep=deep)
-        return body[:_BODY_MAX]
+            segs.pop(0)  # oldest unsent lines first
+            body = build()
+        while len(body) > _BODY_MAX and snips:
+            snips.pop()  # lowest-ranked snippet last in the list
+            body = build()
+        if len(body) > _BODY_MAX and deep:
+            keep = len(deep) - (len(body) - _BODY_MAX)
+            deep = deep[:keep] if keep > len("[DEEP] ") else ""
+            body = build()
+        while len(body) > _BODY_MAX:  # trim the longest line or partial text
+            group, i = max(((g, k) for g in (segs, tail) for k in range(len(g))),
+                           key=lambda gk: len(gk[0][gk[1]].text), default=([], -1))
+            if i < 0 or not group[i].text:
+                break
+            text = group[i].text
+            group[i] = replace(group[i], text=text[:max(0, len(text) - (len(body) - _BODY_MAX))])
+            body = build()
+        return body
