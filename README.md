@@ -57,6 +57,14 @@ In the frozen build these folders are bundled under `_internal/`; to tune them, 
 next to `oncall-copilot.exe` (a `config/settings.yaml` beside the exe makes it use that copy for
 `config`, `prompts`, `playbooks` and `knowledge`).
 
+## Upgrading
+
+The streaming speech model replaced Whisper, and the settings file changed with it. If you
+copied an old `config/settings.yaml` beside the exe (Whisper-era keys such as `stt.backend:
+openvino`, `stt.device`, `vad.silence_ms` or a Whisper model name), delete it or replace it with
+the new bundled copy and re-apply your edits. Otherwise the app won't start: the settings
+check rejects the old keys.
+
 ## Known environment notes
 
 - `onnxruntime` is pinned `<1.21`: newer builds fail to load on the target Windows 10 machine.
