@@ -42,6 +42,7 @@ class PanelModel:
         self._notice: str | None = None
         self._notice_until = 0.0
         self._drawer_open = False
+        self._guidance_off = False  # no guide this call (speech model or audio failed)
         self._transcript_only = False
         self._transcript: list[dict] = []
         self._post = _empty_post()
@@ -88,6 +89,7 @@ class PanelModel:
             self.mode = "live"
             self._started = self._clock()
             self._transcript_only = self._health is not None and self._health.level is Level.RED
+            self._guidance_off = False
             self._transcript = []
             self._cue = self._notice = None
             self._drawer_open = False
@@ -145,6 +147,11 @@ class PanelModel:
             self.engineer_speaking = False
             self._reset_live()
             self._reset_guidance()
+        self._changed()
+
+    def set_guidance_off(self, b: bool) -> None:
+        with self._lock:
+            self._guidance_off = b
         self._changed()
 
     def set_transcript_only(self, b: bool) -> None:
@@ -325,7 +332,7 @@ class PanelModel:
                 "deeper_hint": self._deeper_hint,
                 "lag_s": self._lag_s,
                 "transcript_only": self._transcript_only,
-                "guidance": ("off" if self._transcript_only
+                "guidance": ("off" if self._transcript_only or self._guidance_off
                              else "paused" if self._paused else "on"),
                 "post": {**self._post, "next_steps": [dict(s) for s in self._post["next_steps"]]},
             }

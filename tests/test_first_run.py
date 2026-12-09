@@ -101,3 +101,18 @@ def test_resource_root_frozen_prefers_folder_beside_exe(tmp_path, monkeypatch):
 
 def test_resource_root_from_source():
     assert cfg.resource_root() == ROOT
+
+
+def test_no_speech_model_turns_answer_off(tmp_path):
+    s = _settings(tmp_path)
+
+    def boom(name, dest):
+        raise RuntimeError("offline")
+
+    app = App(s, store=CallStore(s.paths.data_dir),
+              engine_factory=lambda _s: object(), model_fetch=boom,
+              health_fn=lambda: GREEN)
+    app.startup().join(5)
+    app.start_call("ticket")
+    assert app.model.to_view()["guidance"] == "off"
+    app.end_call()

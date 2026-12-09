@@ -87,6 +87,7 @@ class _WavTee:
     def __init__(self, source: AudioSource, path: Path):
         self._source = source
         self.speaker = getattr(source, "speaker", None)
+        self.live = getattr(source, "live", False)  # the pipeline's backlog warning needs it
         self._lock = threading.Lock()
         self._wav: wave.Wave_write | None = wave.open(str(path), "wb")
         self._wav.setnchannels(1)
@@ -298,6 +299,7 @@ class App:
                 return  # call ended while the model loaded
             if engine is None:
                 self.model.set_cue(SPEECH_UNAVAILABLE_CUE)
+                self.model.set_guidance_off(True)  # no guide will start: Answer can't work
                 return
             if self.model.to_view()["cue"] == LOADING_SPEECH:
                 self.model.set_cue(None)
@@ -329,6 +331,7 @@ class App:
                     except Exception:
                         _log.exception("source close failed")
                 self.model.set_cue(AUDIO_UNAVAILABLE)
+                self.model.set_guidance_off(True)
 
     def _make_sources(self, cs: CallSession) -> list[AudioSource]:
         def notice() -> None:

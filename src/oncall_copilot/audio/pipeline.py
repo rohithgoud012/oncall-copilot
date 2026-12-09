@@ -218,16 +218,17 @@ class LivePipeline:
     def _outage(self, ch: _Channel, in_outage: bool) -> bool:
         """Flush the line (never leave a stuck partial or "speaking" flag) and notify
         once per outage. Returns the new in-outage state."""
-        self._finish(ch)
+        self._finish(ch, quiet=in_outage)  # a decoder that keeps failing logs once, not per frame
         if not in_outage:
             self._safe(self._on_notice, DEVICE_NOTICE)
         return True
 
-    def _finish(self, ch: _Channel) -> None:
+    def _finish(self, ch: _Channel, quiet: bool = False) -> None:
         try:
             events = ch.stream.flush()
         except Exception:
-            _log.exception("stream flush failed")
+            if not quiet:
+                _log.exception("stream flush failed")
             events = []
         self._handle(ch, events)
         self._end_line(ch)  # also clears a dangling partial/flag when nothing finalised

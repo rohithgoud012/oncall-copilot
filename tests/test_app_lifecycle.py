@@ -560,3 +560,20 @@ def test_empty_call_stub_even_when_claude_unavailable(tmp_path):
     app.end_call()
     assert wait_for(lambda: post(app)["summary"] == "No speech was captured on this call.")
     assert post(app)["report_pending"] is False
+
+
+def test_wav_tee_keeps_the_live_flag(tmp_path):
+    from oncall_copilot.app import _WavTee
+
+    class Live:
+        speaker, live = "client", True
+
+        def frames(self):
+            return iter(())
+
+        def close(self):
+            pass
+
+    tee = _WavTee(Live(), tmp_path / "x.wav")
+    assert tee.live is True
+    tee.close()

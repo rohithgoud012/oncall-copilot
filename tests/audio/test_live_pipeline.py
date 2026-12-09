@@ -474,3 +474,28 @@ def test_decode_error_on_one_frame_keeps_the_channel_alive(tmp_path):
     run([src], HiccupEngine({0.3: "first line here", 0.4: "second line after"}, 10), c)
     assert c.notices == [DEVICE_NOTICE]
     assert [s.text for s in c.segments][-1] == "second line after"
+
+
+class BrokenStream(ScriptedStream):
+    """accept() and flush() always raise: a decoder that never recovers."""
+
+    def accept(self, pcm, t):
+        raise RuntimeError("broken decoder")
+
+    def flush(self):
+        raise RuntimeError("broken flush")
+
+
+class BrokenEngine:
+    def new_stream(self):
+        return BrokenStream({})
+
+
+def test_broken_decoder_logs_once_per_outage_not_every_frame(tmp_path, caplog):
+    c = Collector()
+    src = wav(tmp_path, "c.wav", "client", [(0.3, 2.0)])  # ~66 frames, all failing
+    with caplog.at_level(logging.WARNING):
+        run([src], BrokenEngine(), c)
+    tracebacks = [r for r in caplog.records if r.exc_info]
+    assert len(tracebacks) <= 3, [r.getMessage() for r in tracebacks]
+    assert c.notices == [DEVICE_NOTICE]

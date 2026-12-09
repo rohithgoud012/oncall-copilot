@@ -200,6 +200,14 @@ def test_saw_footer_shows_ellipsis_while_its_call_is_in_flight():
 
 
 @needs_node
+def test_saw_footer_says_no_reply_when_the_call_failed():
+    saw = {"kind": "answer", "text": "C: hi", "model": "haiku", "input_tokens": 0,
+           "cached_tokens": 0, "output_tokens": 0, "wall_s": 0.0}
+    meta = run(view(saw=saw))["saw-meta"]  # ended, nothing busy, no usage
+    assert "No reply" in meta and "…" not in meta and "0 in" not in meta
+
+
+@needs_node
 def test_deeper_hint_visible():
     on = run(view(deeper_hint=True))
     assert on["deeper-hint"] == "Claude suggests: Think deeper" and on["deeper-hint.hidden"] is False
