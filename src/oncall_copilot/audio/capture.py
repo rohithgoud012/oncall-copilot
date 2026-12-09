@@ -32,6 +32,9 @@ class AudioFrame:
 
 
 class AudioSource(Protocol):
+    """A source may set `live = True` when frames are lost unless read on time (a sound
+    card); the pipeline then warns if it ever has to hold the source back."""
+
     def frames(self) -> Iterator[AudioFrame]: ...
 
     def close(self) -> None: ...
@@ -56,6 +59,10 @@ class WavFileSource:
         self.realtime = realtime
         self.frame_ms = frame_ms
         self._closed = False
+
+    @property
+    def live(self) -> bool:
+        return self.realtime
 
     def frames(self) -> Iterator[AudioFrame]:
         with wave.open(str(self.path), "rb") as w:
@@ -86,6 +93,8 @@ class WasapiCapture:
     `opener` returns (stream, native_rate, native_channels); it is injectable so
     recovery logic can be tested without hardware.
     """
+
+    live = True  # the device buffer holds ~60 ms: frames not read in time are lost
 
     def __init__(self, speaker: Speaker, kind: Literal["loopback", "mic"],
                  device_name: str | None, frame_ms: int = 30,

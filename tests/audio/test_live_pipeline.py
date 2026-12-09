@@ -1,12 +1,14 @@
 import logging
+import math
 import threading
+import time
 
 import numpy as np
 
 from oncall_copilot.audio.capture import AudioFrame, WavFileSource
 from oncall_copilot.audio.pipeline import DEVICE_NOTICE, LivePipeline
 from oncall_copilot.stt.base import SpeechEvent
-from tests.fakes.fake_speech import ScriptedEngine, tone_wav
+from tests.fakes.fake_speech import ScriptedEngine, ScriptedStream, tone_wav
 
 RATE = 16000
 
@@ -243,15 +245,201 @@ def test_partials_throttled_to_5_per_second():
     assert shown[-1] == "w20"
 
 
+class HookStream(CountingStream):
+    """A CountingStream that calls `hook(pcm, t)` before each decode."""
+
+    def __init__(self, hook):
+        super().__init__()
+        self.hook = hook
+
+    def accept(self, pcm, t):
+        self.hook(pcm, t)
+        return super().accept(pcm, t)
+
+
+class HookEngine:
+    def __init__(self, hook):
+        self.hook = hook
+
+    def new_stream(self):
+        return HookStream(self.hook)
+
+
 def test_lag_reported_when_over_threshold():
     c = Collector()
     state = {"now": 0.0}
 
-    def advance(f):
-        end = f.t + len(f.pcm) / RATE
-        state["now"] = end + (3.0 if f.t < 1.0 else 0.0)
+    def advance(pcm, t):  # the wall clock as the decoder reaches each frame
+        state["now"] = t + len(pcm) / RATE + (3.0 if t < 1.0 else 0.0)
 
-    run([ListSource(frames_of(100), advance)], CountingEngine(), c,
+    run([ListSource(frames_of(100))], HookEngine(advance), c,
         lag_now=lambda: state["now"], on_lag=c.on_lag)
     assert 3.0 in c.lags
     assert c.lags[-1] == 0.0
+
+
+def test_lag_reported_when_decode_falls_behind_capture():
+    """frame.t is capture time: frames queued while the decoder is stuck show up as lag."""
+    c = Collector()
+    captured = {"end": 0.0}
+    all_read = threading.Event()
+
+    def on_frame(f):
+        captured["end"] = f.t + len(f.pcm) / RATE
+
+    class Src(ListSource):
+        def frames(self):
+            yield from super().frames()
+            all_read.set()
+
+    def stall_first(pcm, t):
+        if t == 0.0:
+            all_read.wait(3)  # the decoder is busy while 3 s of audio is captured
+
+    run([Src(frames_of(100), on_frame)], HookEngine(stall_first), c,
+        lag_now=lambda: captured["end"], on_lag=c.on_lag)
+    assert c.lags and max(c.lags) >= 2.9
+    assert c.lags[-1] == 0.0
+
+
+class RealTimeSource:
+    """A sound card: frame i exists from start + i*dur and is overwritten 60 ms later,
+    so a frame not read within 60 ms of its production is lost."""
+
+    live = True
+    KEEP_S = 0.06
+
+    def __init__(self, n, dur=0.02, amp=0.3):
+        self.n, self.dur = n, dur
+        self.pcm = np.full(int(RATE * dur), amp, dtype=np.float32)
+        self.lost = 0
+        self._closed = False
+
+    def frames(self):
+        start = time.monotonic()
+        i = 0
+        while i < self.n and not self._closed:
+            now = time.monotonic()
+            ready = start + i * self.dur
+            if now < ready:
+                time.sleep(ready - now)
+                now = time.monotonic()
+            first = max(i, math.ceil((now - self.KEEP_S - start) / self.dur))
+            first = min(first, self.n)
+            self.lost += first - i
+            i = first
+            if i >= self.n:
+                break
+            yield AudioFrame("client", self.pcm, i * self.dur)
+            i += 1
+
+    def close(self):
+        self._closed = True
+
+
+class SlowStream(ScriptedStream):
+    """Decoding stalls ~200 ms every `every` frames, like the real model's chunk step."""
+
+    def __init__(self, lines, every, pause):
+        super().__init__(lines)
+        self.every, self.pause, self.accepted = every, pause, 0
+
+    def accept(self, pcm, t):
+        self.accepted += 1
+        if self.accepted % self.every == 0:
+            time.sleep(self.pause)
+        return super().accept(pcm, t)
+
+
+class SlowEngine:
+    def __init__(self, lines, every=15, pause=0.2):
+        self.lines, self.every, self.pause = lines, every, pause
+        self.streams = []
+
+    def new_stream(self):
+        st = SlowStream(self.lines, self.every, self.pause)
+        self.streams.append(st)
+        return st
+
+
+def test_slow_decode_loses_no_live_audio():
+    c = Collector()
+    src = RealTimeSource(50)
+    engine = SlowEngine({0.3: "our sync client stopped"})
+    run([src], engine, c)
+    assert src.lost == 0
+    assert engine.streams[0].accepted == 50
+    assert [s.text for s in c.segments] == ["our sync client stopped"]
+
+
+class Outage:
+    """Fails `fails` times in a row (one outage), then plays the inner source."""
+
+    def __init__(self, inner, fails):
+        self.inner, self.fails, self.calls = inner, fails, 0
+
+    def frames(self):
+        self.calls += 1
+        if self.calls <= self.fails:
+            raise OSError("device gone")
+        yield from self.inner.frames()
+
+    def close(self):
+        pass
+
+
+def test_reader_device_error_one_notice_then_recovery(tmp_path):
+    c = Collector()
+    src = Outage(wav(tmp_path, "c.wav", "client", [(0.3, 1.5), (0, 1.0)]), fails=2)
+    run([src], ScriptedEngine({0.3: "the sync client crashed"}), c)
+    assert c.notices == [DEVICE_NOTICE]
+    assert src.calls == 3
+    assert [s.text for s in c.segments] == ["the sync client crashed"]
+    assert c.speaking[-1] == ("client", False)
+
+
+class Endless:
+    """A live source that never ends and ignores close(): only stop() can end its reader."""
+
+    live = True
+
+    def frames(self):
+        pcm = np.full(480, 0.3, dtype=np.float32)
+        i = 0
+        while True:
+            yield AudioFrame("client", pcm, i * 0.03)
+            i += 1
+
+    def close(self):
+        pass
+
+
+def test_stop_returns_promptly_with_a_full_queue(caplog):
+    c = Collector()
+    p = make([Endless()], SlowEngine({0.3: "words"}, every=1, pause=0.01), c)
+    with caplog.at_level(logging.WARNING):
+        p.start()
+        deadline = time.monotonic() + 5
+        while "backlog" not in caplog.text and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert "backlog" in caplog.text  # the live source is being held back, not dropped
+        t0 = time.monotonic()
+        p.stop()
+        elapsed = time.monotonic() - t0
+    assert elapsed < 1.0
+    assert sum("backlog" in r.getMessage() for r in caplog.records) == 1  # once per episode
+
+
+class CrashingEngine:
+    def new_stream(self):
+        raise RuntimeError("model failed")
+
+
+def test_decoder_crash_does_not_hang_wait_until_done():
+    c = Collector()
+    p = make([ListSource(frames_of(3000))], CrashingEngine(), c)  # more frames than the queue
+    p.start()
+    t0 = time.monotonic()
+    p.wait_until_done(timeout=5)
+    assert time.monotonic() - t0 < 2.0
+    p.stop()

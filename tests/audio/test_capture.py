@@ -177,3 +177,16 @@ def test_frames_survives_non_oserror_and_raising_callback():
     f = next(cap.frames())
     assert f.speaker == "engineer" and len(calls) == 3
     cap.close()
+
+
+def test_live_flag_marks_sources_that_lose_audio_when_not_read(tmp_path):
+    """The pipeline warns about a full backlog only for sources that can't be paused."""
+    path = tmp_path / "s.wav"
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\0\0" * 160)
+    assert WavFileSource(path, "client").live is False
+    assert WavFileSource(path, "client", realtime=True).live is True
+    assert WasapiCapture("engineer", "mic", None, opener=lambda: (None, 16000, 1)).live is True

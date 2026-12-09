@@ -1,11 +1,15 @@
 """Two audio sources -> speaker-labelled streaming transcript.
 
-One thread per source feeds its own recogniser stream: partial words go out as they
-arrive, each finished line becomes a segment (junk and engineer-echo filtered).
+Per source, a reader thread only pulls frames off the device into a queue, and a decode
+thread feeds them to its own recogniser stream: partial words go out as they arrive, each
+finished line becomes a segment (junk and engineer-echo filtered). The recogniser can
+stall for hundreds of ms per chunk; the sound card holds only ~60 ms, so reading must
+never wait on decoding.
 """
 from __future__ import annotations
 
 import logging
+import queue
 import threading
 import time
 from collections import deque
@@ -23,10 +27,20 @@ DEVICE_NOTICE = "Audio device changed"
 ECHO_WINDOW_S = 30.0
 PARTIAL_MIN_GAP_S = 0.2  # at most 5 partial updates per second per speaker
 LAG_WARN_S = 2.0  # report when transcription trails the audio by more than this
+QUEUE_FRAMES = 1000  # ~30 s of 30 ms frames between a reader and its decoder
+_POLL_S = 0.1  # how often blocked queue calls re-check stop
+_END = object()  # reader -> decoder: the source is exhausted
+
+
+class _Failed:
+    """Reader -> decoder: the source raised (device gone); carries the error."""
+
+    def __init__(self, exc: BaseException):
+        self.exc = exc
 
 
 class _Channel:
-    """Per-source streaming state, touched only by that source's thread."""
+    """Per-source streaming state, touched only by that source's decode thread."""
 
     def __init__(self, stream: SpeechStream, detector: VoiceDetector):
         self.stream = stream
@@ -41,7 +55,7 @@ class _Channel:
 
 
 class LivePipeline:
-    """One thread per audio source, each with its own streaming recogniser stream.
+    """Per audio source a reader thread and a decode thread with its own recogniser stream.
 
     Partial words go out as they arrive (throttled); each finished line passes the
     junk guard and, for the engineer, the echo check against the client's recent
@@ -78,7 +92,8 @@ class LivePipeline:
         self._retry_delay = retry_delay_s
         self._clock = clock
         self._stop = threading.Event()
-        self._threads: list[threading.Thread] = []
+        self._threads: list[threading.Thread] = []  # decode threads
+        self._readers: list[threading.Thread] = []
         self._lock = threading.Lock()  # guards the client echo state and lag
         self._client_recent: deque[Segment] = deque()
         self._client_partial: Segment | None = None
@@ -88,59 +103,112 @@ class LivePipeline:
     # -- lifecycle ---------------------------------------------------------
     def start(self) -> None:
         for i, src in enumerate(self._sources):
-            t = threading.Thread(target=self._capture, args=(i, src),
+            q: queue.Queue = queue.Queue(maxsize=QUEUE_FRAMES)
+            gone = threading.Event()  # the decoder has exited: the reader must not block
+            r = threading.Thread(target=self._read, args=(i, src, q, gone),
+                                 name=f"live-read-{i}", daemon=True)
+            t = threading.Thread(target=self._decode, args=(i, q, gone),
                                  name=f"live-{i}", daemon=True)
+            self._readers.append(r)
             self._threads.append(t)
             t.start()
+            r.start()
 
     def wait_until_done(self, timeout: float | None = None) -> None:
-        """Block until every source is exhausted (WAV replay and tests; live sources
-        never finish on their own)."""
+        """Block until every source is exhausted and decoded (WAV replay and tests; live
+        sources never finish on their own)."""
         deadline = None if timeout is None else time.monotonic() + timeout
-        for t in self._threads:
+        for t in self._threads + self._readers:
             t.join(None if deadline is None else max(0.0, deadline - time.monotonic()))
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop.set()  # readers blocked on a full queue and idle decoders see this
         for src in self._sources:
             try:
-                src.close()
+                src.close()  # unblocks readers waiting on the device
             except Exception:
                 _log.exception("source close failed")
-        for t in self._threads:
+        for t in self._readers + self._threads:
             t.join(timeout=5)
 
-    # -- capture thread ----------------------------------------------------
-    def _capture(self, idx: int, src: AudioSource) -> None:
-        ch = _Channel(self._engine.new_stream(), self._detector_factory())
-        in_outage = False  # notify once per outage, again only after a recovery
+    # -- reader thread: only moves frames from the device to the queue ------
+    def _put(self, idx: int, src: AudioSource, q: queue.Queue, item: object,
+             state: dict, gone: threading.Event) -> bool:
+        """Blocking put (backpressure for WAV sources, never a silent drop). A live source
+        that has to wait on a full queue is logged once per backlog episode; the episode
+        ends when the queue drains below half. False once stopped or the decoder is gone."""
+        try:
+            q.put_nowait(item)
+        except queue.Full:
+            if not state["backlog"] and getattr(src, "live", False):
+                state["backlog"] = True
+                _log.warning("audio source %d: transcription backlog full (%d frames); "
+                             "capture is waiting on the decoder", idx, QUEUE_FRAMES)
+            while True:
+                if self._stop.is_set() or gone.is_set():
+                    return False
+                try:
+                    q.put(item, timeout=_POLL_S)
+                    break
+                except queue.Full:
+                    continue
+        if state["backlog"] and q.qsize() < QUEUE_FRAMES // 2:
+            state["backlog"] = False
+        return True
+
+    def _read(self, idx: int, src: AudioSource, q: queue.Queue,
+              gone: threading.Event) -> None:
+        state = {"backlog": False}
         try:
             while not self._stop.is_set():
                 try:
                     for frame in src.frames():
-                        in_outage = False
-                        ch.speaker = frame.speaker
-                        end = frame.t + len(frame.pcm) / TARGET_RATE
-                        if ch.detector.is_speech(frame.pcm):
-                            ch.voice_seen = True
-                        self._handle(ch, ch.stream.accept(frame.pcm, frame.t))
-                        self._check_lag(idx, end)
-                        if self._stop.is_set():
-                            break
+                        if not self._put(idx, src, q, frame, state, gone):
+                            return
                     break  # source exhausted or closed
                 except Exception as e:
                     if self._stop.is_set():
                         break
-                    _log.warning("audio source %d failed: %r", idx, e)
+                    if not self._put(idx, src, q, _Failed(e), state, gone):
+                        return
+                    self._stop.wait(self._retry_delay)
+        finally:
+            self._put(idx, src, q, _END, state, gone)
+
+    # -- decode thread -----------------------------------------------------
+    def _decode(self, idx: int, q: queue.Queue, gone: threading.Event) -> None:
+        in_outage = False  # notify once per outage, again only after a recovery
+        try:
+            ch = _Channel(self._engine.new_stream(), self._detector_factory())
+            while not self._stop.is_set():
+                try:
+                    item = q.get(timeout=_POLL_S)
+                except queue.Empty:
+                    continue
+                if item is _END:
+                    break
+                if self._stop.is_set():
+                    break
+                if isinstance(item, _Failed):
+                    _log.warning("audio source %d failed: %r", idx, item.exc)
                     self._finish(ch)  # never leave a stuck partial or "speaking" flag
                     if not in_outage:
                         in_outage = True
                         self._safe(self._on_notice, DEVICE_NOTICE)
-                    self._stop.wait(self._retry_delay)
+                    continue
+                frame = item
+                in_outage = False
+                ch.speaker = frame.speaker
+                end = frame.t + len(frame.pcm) / TARGET_RATE
+                if ch.detector.is_speech(frame.pcm):
+                    ch.voice_seen = True
+                self._handle(ch, ch.stream.accept(frame.pcm, frame.t))
+                self._check_lag(idx, end)  # frame.t is capture time: lag includes the queue
             self._finish(ch)
         except Exception:
             _log.exception("live channel %d crashed", idx)
         finally:
+            gone.set()
             with self._lock:
                 self._lag.pop(idx, None)
 
