@@ -57,3 +57,31 @@ Deferred minor findings from per-task and final reviews (the final review triage
 - Task 18: minor (deferred): load_script accepts inf/huge t (replay would spin)
 - Task 19: minor (deferred): resource_root switches wholesale to exe dir if config/settings.yaml present (no per-folder fallback); spec silently skips packages failing collection; console=True window
 - Live dashboard: the spike scripts (spike_stt, spike_make_call) were deleted; docs/superpowers/spikes/2026-11-27-stt-spike.md is the only record of the speech-engine choice
+
+## Live dashboard (feat/live-dashboard)
+
+Deferred minors from the per-task reviews (still open) and the final-review items deferred by Ruling R8. Items fixed in the final fix wave are left out.
+
+- Task 2: minor (deferred): no RED run (tests and code written together; process note)
+- Task 2: minor (deferred): SpeechEvent.start = chunk time the text first appears (lags speech onset by decode latency)
+- Task 2: minor (deferred): flush() doesn't reset _start (harmless; accept() resets it)
+- Task 3: minor (deferred): collapse_repeats normalises whitespace and strips trailing commas on all text (per brief, untested)
+- Task 3: minor (deferred): _key strips all non-word chars (E-101/E101 equal; empty-key tokens collapse); thin coverage (case-differing repeats, end runs, multi-token filler "um uh" kept); PEP8 blank lines in test
+- Task 4: minor (deferred): on_lag from two decode threads can arrive out of order (narrow; UI may stick on a stale lag)
+- Task 4: minor (deferred): any reader exception is treated as a device change (a WavFileSource then replays from the start); a decode error also shows "Audio device changed"
+- Task 4: minor (deferred): _client_partial not cleared if the client decode thread crashes
+- Task 4: minor (deferred): test gaps — stream reuse after a mid-line recovery, echo test gating on first partial, parallel test doesn't overlap lines
+- Task 5: minor (deferred): TurnGate.force/_forced dead after T7; coverage gaps (job exception, connect/recheck failure ends, deep cancel end, concurrent answer_now); no RED captured; KB query ignores partial client text
+- Task 6: minor (deferred): set_partial/set_speaking/add_segment/set_lag not gated on mode; Python banker's rounding vs JS Math.round at .5; mark_sent negative n; second start of same kind replaces first in busy; test imports tests.brain.test_report.REPORT; late-end test covers show_post_call not end_call
+- Task 6: minor (deferred): same-kind overlap shares _saw (cannot happen today: answer is busy-guarded, deep is single-flight)
+- Task 7: minor (deferred): needs_deeper/auto tests assert deep_calls==0 immediately (timing-weak); _on_activity/_on_needs_deeper gen check without _state_lock; no engine-reuse-across-calls test; no stale needs_deeper test; store write under _seg_lock; test_deep flake under load (pre-existing)
+- Task 8: minor (deferred): setInterval stubbed so tick/rebase untested; no tests for failed-call re-enable, auto-scroll, post_call with busy; strip-listen pill always green in transcript-only
+- Task 9: minor (deferred): EnergyDetector duplicated in tests/fakes/audio.py and tests/audio/test_live_pipeline.py; build smoke ran into the scratchpad (a stale exe locked dist/)
+- Final review (R8): evaluate_js is pushed from pipeline threads under _seg_lock — move UI pushes to one coalescing UI thread
+- Final review (R8): speech model download has no progress display and no resume
+- Final review (R8): Think deeper has no spinner on its own control (the strip shows it)
+- Final review (R8): strip "Claude didn't answer" lacks red styling and the spec's "— retrying" wording
+- Final review (R8): answer `start` activity sends the first-attempt text only; a respawn's seed is not reported, and retries fold into one start/end (visibility gap vs "What Claude saw")
+- Final review (R8): commit 767592f is not green alone (imports tests.fakes.audio added in 512f2eb); squash-merge avoids a broken bisect point
+- Final fix wave: the reader/decoder split was verified with a simulated 60 ms device buffer, not on a real microphone; check a live call's log for "transcription backlog full" and the lag pill
+- Final fix wave: replay keeps _Replayer._request_deep (what pressing Think deeper does) although the replay driver never presses it
