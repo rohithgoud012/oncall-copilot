@@ -12,7 +12,7 @@ dependencies = [
   "PyAudioWPatch",
   "onnxruntime<1.21",  # >=1.22 fails to load on this Windows 10 box (DLL init error)
   "numpy",
-  "sherpa-onnx",
+  "sherpa-onnx>=2.0.3,<2.1",  # bundles its own onnxruntime.dll; only 2.0.3 is verified on this box
   "soxr",
   "pywebview",
   "rank-bm25",
