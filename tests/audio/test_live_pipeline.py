@@ -443,3 +443,34 @@ def test_decoder_crash_does_not_hang_wait_until_done():
     p.wait_until_done(timeout=5)
     assert time.monotonic() - t0 < 2.0
     p.stop()
+
+
+class HiccupStream(ScriptedStream):
+    """Raises once on the given frame, then decodes normally."""
+
+    def __init__(self, lines, bad_frame):
+        super().__init__(lines)
+        self.bad_frame, self.n = bad_frame, 0
+
+    def accept(self, pcm, t):
+        self.n += 1
+        if self.n == self.bad_frame:
+            raise RuntimeError("decoder hiccup")
+        return super().accept(pcm, t)
+
+
+class HiccupEngine:
+    def __init__(self, lines, bad_frame):
+        self.lines, self.bad_frame = lines, bad_frame
+
+    def new_stream(self):
+        return HiccupStream(self.lines, self.bad_frame)
+
+
+def test_decode_error_on_one_frame_keeps_the_channel_alive(tmp_path):
+    """As before the reader split: a per-frame error flushes the line and capture goes on."""
+    c = Collector()
+    src = wav(tmp_path, "c.wav", "client", [(0.3, 0.6), (0, 1.0), (0.4, 1.5), (0, 1.0)])
+    run([src], HiccupEngine({0.3: "first line here", 0.4: "second line after"}, 10), c)
+    assert c.notices == [DEVICE_NOTICE]
+    assert [s.text for s in c.segments][-1] == "second line after"

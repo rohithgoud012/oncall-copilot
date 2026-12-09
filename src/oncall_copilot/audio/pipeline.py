@@ -191,18 +191,21 @@ class LivePipeline:
                     break
                 if isinstance(item, _Failed):
                     _log.warning("audio source %d failed: %r", idx, item.exc)
-                    self._finish(ch)  # never leave a stuck partial or "speaking" flag
-                    if not in_outage:
-                        in_outage = True
-                        self._safe(self._on_notice, DEVICE_NOTICE)
+                    in_outage = self._outage(ch, in_outage)
                     continue
                 frame = item
+                try:
+                    ch.speaker = frame.speaker
+                    end = frame.t + len(frame.pcm) / TARGET_RATE
+                    if ch.detector.is_speech(frame.pcm):
+                        ch.voice_seen = True
+                    self._handle(ch, ch.stream.accept(frame.pcm, frame.t))
+                except Exception:  # a bad frame must not end the channel for the call
+                    if not in_outage:
+                        _log.exception("audio channel %d failed on a frame", idx)
+                    in_outage = self._outage(ch, in_outage)
+                    continue
                 in_outage = False
-                ch.speaker = frame.speaker
-                end = frame.t + len(frame.pcm) / TARGET_RATE
-                if ch.detector.is_speech(frame.pcm):
-                    ch.voice_seen = True
-                self._handle(ch, ch.stream.accept(frame.pcm, frame.t))
                 self._check_lag(idx, end)  # frame.t is capture time: lag includes the queue
             self._finish(ch)
         except Exception:
@@ -211,6 +214,14 @@ class LivePipeline:
             gone.set()
             with self._lock:
                 self._lag.pop(idx, None)
+
+    def _outage(self, ch: _Channel, in_outage: bool) -> bool:
+        """Flush the line (never leave a stuck partial or "speaking" flag) and notify
+        once per outage. Returns the new in-outage state."""
+        self._finish(ch)
+        if not in_outage:
+            self._safe(self._on_notice, DEVICE_NOTICE)
+        return True
 
     def _finish(self, ch: _Channel) -> None:
         try:
