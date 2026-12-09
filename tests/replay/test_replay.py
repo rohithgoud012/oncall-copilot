@@ -178,6 +178,7 @@ def test_wav_replay_runs_through_streaming_engine(settings, tmp_path, monkeypatc
     from tests.fakes.fake_speech import ScriptedEngine
 
     monkeypatch.setattr(rcli, "SileroDetector", lambda _t: EnergyDetector())
+    monkeypatch.setattr(rcli, "ensure_speech_model", lambda _s: None)  # no download in tests
     monkeypatch.setattr(rcli, "make_engine", lambda _s: ScriptedEngine(ENGINE_LINES))
     client, eng = _wav_pair(tmp_path)
     out = run_replay([client, eng], settings, "fast", None, tmp_path / "out", root=ROOT)
@@ -223,3 +224,32 @@ def test_replay_forwards_deep_result_to_live_guide(settings, tmp_path):
         assert noted == [r] and rp.cs.state.next_steps == ["Clear it"]
     finally:
         rp.guide.end()
+
+
+def test_needs_deeper_is_a_hint_not_an_automatic_sonnet_call(settings, tmp_path, monkeypatch):
+    """Same as the app: needs_deeper only suggests Think deeper; Sonnet never auto-starts."""
+    from oncall_copilot.replay import cli as rcli
+    payload = json.loads(PAYLOAD)
+    payload["needs_deeper"] = True
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "json:" + json.dumps(payload))
+    requested = []
+    monkeypatch.setattr(rcli.DeepAnalyzer, "request", lambda self, *a, **k: requested.append(a))
+    text = run_replay(_script(tmp_path), settings, "fast", None, tmp_path / "out",
+                      root=ROOT).read_text(encoding="utf-8")
+    assert requested == []
+    assert re.search(r"^\[\d\d:\d\d\] HINT: Claude suggests: Think deeper$", text, re.M)
+
+
+def test_transcribe_wavs_fetches_the_model_before_building_the_engine(tmp_path, monkeypatch):
+    from oncall_copilot.replay import cli as rcli
+    from tests.fakes.audio import EnergyDetector
+    from tests.fakes.fake_speech import ScriptedEngine
+
+    order = []
+    monkeypatch.setattr(rcli, "SileroDetector", lambda _t: EnergyDetector())
+    monkeypatch.setattr(rcli, "ensure_speech_model", lambda _s: order.append("ensure"))
+    monkeypatch.setattr(rcli, "make_engine",
+                        lambda _s: order.append("make") or ScriptedEngine(ENGINE_LINES))
+    client, eng = _wav_pair(tmp_path)
+    rcli.transcribe_wavs(client, eng, load_settings(ROOT))
+    assert order == ["ensure", "make"]

@@ -4,6 +4,7 @@ Input is a script JSON, a saved call folder (``transcript.jsonl``) or a client/e
 pair. The same ``LiveGuide``/``DeepAnalyzer``/``ReportGenerator`` the app uses are driven from
 a virtual clock, so prompts, playbooks and model tiers can be tuned without a live call.
 A ``TurnGate`` plays the engineer: whenever it says a turn is due, replay presses Answer.
+As in the app, Haiku's needs_deeper only shows as a HINT line: Sonnet is never started for it.
 Each replay writes its own usage log, so the "Tokens" section covers only that replay.
 """
 from __future__ import annotations
@@ -30,7 +31,7 @@ from oncall_copilot.audio.vad import SileroDetector
 from oncall_copilot.config import Settings, StageCfg, resource_root
 from oncall_copilot.kb.local_bm25 import LocalBM25Source
 from oncall_copilot.session.models import CallSession, Segment
-from oncall_copilot.stt import make_engine
+from oncall_copilot.stt import ensure_speech_model, make_engine
 from oncall_copilot.stt.base import SpeechEngine
 
 TICK_S = 0.25            # virtual-clock step between tick() calls
@@ -76,10 +77,13 @@ def load_call_dir(path: Path) -> tuple[list[Segment], str]:
 def transcribe_wavs(client: Path, engineer: Path, s: Settings,
                     engine: SpeechEngine | None = None) -> list[Segment]:
     """Run a WAV pair through the real VAD + streaming speech pipeline."""
+    if engine is None:
+        ensure_speech_model(s)  # first run: download the model, as the app does
+        engine = make_engine(s)
     segs: list[Segment] = []
     pipe = LivePipeline(
         [WavFileSource(client, "client"), WavFileSource(engineer, "engineer")],
-        engine if engine is not None else make_engine(s),
+        engine,
         on_partial=lambda *_: None, on_segment=segs.append,
         on_speaking=lambda *_: None, on_notice=lambda _m: None,
         detector_factory=lambda: SileroDetector(s.vad.threshold))
@@ -121,7 +125,7 @@ class _Replayer:
             lambda: LiveSession(cli, system=live_system, stage=s.claude.stages["live"]),
             self.gate, self.kb, self.cs.state, s,
             on_update=self._on_update, on_status=self._on_status,
-            on_needs_deeper=self._request_deep, on_result=lambda _r: None,
+            on_needs_deeper=self._hint_deep, on_result=lambda _r: None,
             state_lock=self.state_lock)
 
     def _log(self, kind: str, text: str) -> None:
@@ -143,7 +147,12 @@ class _Replayer:
         hyp = "; ".join(h.text for h in r.hypotheses) or "-"
         self._log("DEEP", f"{hyp} / STEPS: {'; '.join(r.next_steps) or '-'}")
 
+    def _hint_deep(self) -> None:
+        # Same as the app: needs_deeper only lights the hint; Sonnet runs when pressed.
+        self._log("HINT", "Claude suggests: Think deeper")
+
     def _request_deep(self) -> None:
+        """What pressing Think deeper does (the replay driver never presses it)."""
         last20 = self.segs[-20:]
         query = " ".join(sg.text for sg in last20 if sg.speaker == "client")[-400:]
         snippets: list = []
@@ -161,8 +170,9 @@ class _Replayer:
     def _advance_to(self, target: float) -> None:
         while self.clock < target - 1e-9:
             self.clock = min(self.clock + TICK_S, target)
-            if self.gate.ready(self.clock, self._speaking("engineer", self.clock),
-                               self._speaking("client", self.clock))                     and self.guide.answer_now({}):
+            ready = self.gate.ready(self.clock, self._speaking("engineer", self.clock),
+                                    self._speaking("client", self.clock))
+            if ready and self.guide.answer_now({}):
                 self.gate.mark_fired(self.clock)
             if self.speed == "realtime":
                 time.sleep(TICK_S)
