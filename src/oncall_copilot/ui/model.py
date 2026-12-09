@@ -203,8 +203,9 @@ class PanelModel:
                 self._busy[a.kind] = {"model": a.model, "started": self._clock()}
                 if a.kind in ("answer", "deep"):
                     self._saw_kind = a.kind
-                    self._saw = {"text": a.sent, "model": a.model, "input_tokens": 0,
-                                 "cached_tokens": 0, "output_tokens": 0, "wall_s": 0.0}
+                    self._saw = {"kind": a.kind, "text": a.sent, "model": a.model,
+                                 "input_tokens": 0, "cached_tokens": 0, "output_tokens": 0,
+                                 "wall_s": 0.0}
                 if a.kind == "deep":
                     self._deeper_hint = False
             else:

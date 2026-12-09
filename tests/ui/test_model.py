@@ -254,6 +254,7 @@ def test_answer_start_shows_busy_and_saw_text():
     v = m.to_view()
     assert v["claude"]["busy"] == [{"kind": "answer", "model": "haiku", "elapsed_s": 1.2}]
     assert v["saw"]["text"] == "C: hi\n[HELP]" and v["saw"]["input_tokens"] == 0
+    assert v["saw"]["kind"] == "answer"  # the panel matches it against claude.busy
 
 
 def test_answer_end_fills_tokens_and_last():

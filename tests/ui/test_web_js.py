@@ -177,6 +177,27 @@ def test_saw_panel():
         assert part in out["saw-meta"]
 
 
+SAW_NOTE = "+ system prompt (profile, playbooks), cached"
+
+
+@needs_node
+def test_saw_footer_notes_the_cached_system_prompt():
+    saw = {"kind": "answer", "text": "C: hi", "model": "haiku", "input_tokens": 3402,
+           "cached_tokens": 3000, "output_tokens": 180, "wall_s": 1.4}
+    assert run(view(saw=saw))["saw-meta"].endswith(SAW_NOTE)
+
+
+@needs_node
+def test_saw_footer_shows_ellipsis_while_its_call_is_in_flight():
+    saw = {"kind": "answer", "text": "C: hi\n[HELP]", "model": "haiku", "input_tokens": 0,
+           "cached_tokens": 0, "output_tokens": 0, "wall_s": 0.0}
+    out = run(view(saw=saw, claude=busy("answer")))
+    assert "…" in out["saw-meta"] and "0 in" not in out["saw-meta"]
+    assert "Haiku" in out["saw-meta"] and out["saw-meta"].endswith(SAW_NOTE)
+    # usage not reported yet (e.g. the end event has not arrived): still no fake zeros
+    assert "0 in" not in run(view(saw=saw))["saw-meta"]
+
+
 @needs_node
 def test_deeper_hint_visible():
     on = run(view(deeper_hint=True))

@@ -81,12 +81,21 @@ function renderClaude(c) {
   $("say-card").classList.toggle("stale", answering);
 }
 
-function renderSaw(saw) {
+const SAW_NOTE = "+ system prompt (profile, playbooks), cached";
+
+function renderSaw(saw, claude) {
   $("saw-text").textContent = saw ? saw.text : "";
-  $("saw-meta").textContent = saw
-    ? [cap(saw.model), saw.input_tokens + " in", saw.cached_tokens + " cached",
-       saw.output_tokens + " out", saw.wall_s.toFixed(1) + " s"].join(" \u00b7 ")
-    : "";
+  let meta = "";
+  if (saw) {
+    // No fake "0 in \u00b7 0 out" while the call runs or before its usage is reported.
+    const inFlight = ((claude && claude.busy) || []).some((x) => x.kind === saw.kind);
+    const pending = inFlight || saw.input_tokens + saw.output_tokens === 0;
+    const parts = pending ? [cap(saw.model), "\u2026"]
+      : [cap(saw.model), saw.input_tokens + " in", saw.cached_tokens + " cached",
+         saw.output_tokens + " out", saw.wall_s.toFixed(1) + " s"];
+    meta = parts.join(" \u00b7 ") + "\n" + SAW_NOTE;
+  }
+  $("saw-meta").textContent = meta;
   $("saw").hidden = !saw;
 }
 
@@ -154,7 +163,7 @@ window.render = function (v) {
   const sayNew = v.changed.includes("say") && v.say !== lastSay;
   const nextNew = v.changed.includes("next") && v.next.text !== lastNext;
   renderStrip(v);
-  renderSaw(v.saw);
+  renderSaw(v.saw, v.claude);
   $("say").textContent = v.say;
   $("next-block").hidden = !v.next.text;
   $("next").textContent = v.next.text;
