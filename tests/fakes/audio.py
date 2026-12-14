@@ -1,4 +1,4 @@
-"""Audio test helpers: a WAV writer and an energy-based voice detector."""
+"""Audio test helpers: a WAV writer."""
 from __future__ import annotations
 
 import wave
@@ -19,8 +19,3 @@ def write_wav(path: Path, parts: list[tuple[float, float]]) -> Path:
         w.setframerate(RATE)
         w.writeframes(pcm.tobytes())
     return path
-
-
-class EnergyDetector:
-    def is_speech(self, pcm):
-        return float(np.abs(pcm).mean()) > 0.05

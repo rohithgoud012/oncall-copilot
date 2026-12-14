@@ -171,6 +171,8 @@ window.render = function (v) {
   $("say").textContent = v.say;
   $("next-block").hidden = !v.next.text;
   $("next").textContent = v.next.text;
+  $("tech-block").hidden = !v.tech;
+  $("tech").textContent = v.tech || "";
   if (sayNew) flash("say", true);
   if (nextNew) flash("next", true);
   lastSay = v.say;

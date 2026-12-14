@@ -14,7 +14,7 @@ from oncall_copilot.kb.base import Snippet
 from oncall_copilot.session.models import CaseState, Segment
 
 REPO = Path(__file__).resolve().parents[2]
-ENGINEER_NAME = "Rohith Test"
+ENGINEER_NAME = "Test Engineer"
 
 
 def seg(sp, text, t=0.0):
@@ -124,3 +124,20 @@ def test_seed_bounded_with_everything_full():
 def test_turn_message_carries_deep_line():
     m = build_turn_message([seg("client", "hi")], [], deep="[DEEP] likely: x; next: y")
     assert m.splitlines() == ["C: hi", "[DEEP] likely: x; next: y"]
+
+
+def test_noc_stack_reaches_live_and_deep_prompts_without_secrets(tmp_path):
+    from oncall_copilot.brain.prompts import build_deep_system
+    root = make_root(tmp_path)
+    live, deep = build_live_system(root), build_deep_system(root)
+    for text in (live, deep):
+        assert "Device Sessions" in text and "{stack}" not in text
+        assert "172.16.118" not in text and "Ssquid" not in text
+    assert '"tech"' in live
+
+
+def test_deep_system_without_stack_file_still_builds(tmp_path):
+    from oncall_copilot.brain.prompts import build_deep_system
+    root = make_root(tmp_path)
+    (root / "playbooks" / "noc_stack.md").unlink()
+    assert "{stack}" not in build_deep_system(root)

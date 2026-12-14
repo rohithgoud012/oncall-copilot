@@ -10,7 +10,7 @@ from oncall_copilot.brain.claude_cli import CallResult
 from oncall_copilot.brain.health import HealthStatus, Level
 from oncall_copilot.config import load_settings
 from oncall_copilot.session.store import CallStore
-from tests.fakes.audio import EnergyDetector, write_wav
+from tests.fakes.audio import write_wav
 from tests.fakes.fake_speech import ScriptedEngine
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,7 +76,7 @@ def make_app(tmp_path, env, health=GREEN, client_text="The checkout page keeps f
     return App(
         s, store=CallStore(s.paths.data_dir), cli=env.cli, root=ROOT,
         sources_factory=lambda _s: [WavFileSource(client, "client"), WavFileSource(eng, "engineer")],
-        engine_factory=lambda _s: engine, detector_factory=EnergyDetector,
+        engine_factory=lambda _s: engine,
         health_fn=lambda: health, live_session_factory=env.factory,
         auth_check=lambda: GREEN)
 
@@ -439,7 +439,7 @@ def test_activity_reaches_panel_and_previous_call_is_ignored(tmp_path):
     app.end_call()
 
 
-def test_pipeline_gets_lag_and_detector_wiring(tmp_path, monkeypatch):
+def test_pipeline_gets_lag_wiring(tmp_path, monkeypatch):
     import oncall_copilot.app as appmod
     seen = {}
     real = appmod.LivePipeline
@@ -453,7 +453,6 @@ def test_pipeline_gets_lag_and_detector_wiring(tmp_path, monkeypatch):
     app = make_app(tmp_path, Env())
     start(app)
     assert seen["on_lag"] == app.model.set_lag
-    assert seen["detector_factory"] is app._detector_factory
     assert isinstance(seen["lag_now"](), float)
     app.end_call()
 

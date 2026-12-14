@@ -14,6 +14,7 @@ LIVE_SCHEMA = (
     '"say":"<=200 chars, exact script",'
     '"next":{"kind":"ask|do","text":"<=90 chars","src":"kb:<id>|general"},'
     '"cue":"<=60 chars",'
+    '"tech":"<=220 chars, engineer-only tool/command and layer",'
     '"alt":["<=90 chars, max 2 other questions"],'
     '"type":"status_check|troubleshooting|escalation|difficult_client|other",'
     '"facts":["<=60 chars, max 5"],'
@@ -46,6 +47,14 @@ def build_live_system(root: Path) -> str:
     for key, val in (("{schema}", LIVE_SCHEMA), ("{engineer_profile}", profile_text), ("{playbooks}", playbooks)):
         out = out.replace(key, val)
     return out
+
+
+def build_deep_system(root: Path) -> str:
+    """Deep-analysis system prompt; the NOC stack playbook fills {stack} (empty if absent)."""
+    root = Path(root)
+    stack = root / "playbooks" / "noc_stack.md"
+    return _read(root / "prompts" / "deep_troubleshoot.md").replace(
+        "{stack}", _read(stack) if stack.exists() else "")
 
 
 def build_report_system(root: Path) -> str:
@@ -168,5 +177,5 @@ def build_deep_prompt(state: CaseState, last20: Sequence[Segment], snippets: Seq
     return "\n".join(parts)
 
 
-__all__ = ["build_live_system", "build_report_system", "build_turn_message", "build_seed_message", "build_deep_prompt",
+__all__ = ["build_live_system", "build_report_system", "build_deep_system", "build_turn_message", "build_seed_message", "build_deep_prompt",
            "build_deep_line", "LIVE_SCHEMA"]

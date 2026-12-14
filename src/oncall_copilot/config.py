@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -59,16 +58,13 @@ class AudioCfg(_Strict):
     keep_audio: bool = False
 
 
-class VadCfg(_Strict):
-    threshold: float = 0.5
-
-
 class SttCfg(_Strict):
-    backend: Literal["sherpa_streaming"] = "sherpa_streaming"
-    model: str = "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25"
+    # ElevenLabs Scribe Realtime; the API key comes from ELEVENLABS_API_KEY (or local_secrets.py)
     endpoint_silence_s: float = 1.0
     max_line_s: float = 20.0
-    num_threads: int = 2
+    scribe_model: str = "scribe_v2_realtime"
+    keywords: list[str] = Field(default_factory=list)  # names/codes to bias towards, e.g. venues
+    language: str = "en"  # "" lets Scribe detect it
 
 
 class ClaudeCfg(_Strict):
@@ -117,7 +113,6 @@ class PathsCfg(_Strict):
 
 class Settings(_Strict):
     audio: AudioCfg = Field(default_factory=AudioCfg)
-    vad: VadCfg = Field(default_factory=VadCfg)
     stt: SttCfg = Field(default_factory=SttCfg)
     claude: ClaudeCfg
     gates: GatesCfg = Field(default_factory=GatesCfg)

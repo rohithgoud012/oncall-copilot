@@ -9,3 +9,9 @@ build/
 *.egg-info/
 .pytest_cache/
 kernel.errors.txt
+src/oncall_copilot/local_secrets.py
+
+dist-scribe/
+.playwright-mcp/
+scripts/__pycache__/
+.env

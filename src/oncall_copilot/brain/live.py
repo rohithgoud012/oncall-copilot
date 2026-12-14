@@ -39,6 +39,7 @@ class GuidanceUpdate:
     call_type: str | None = None
     facts: list[str] = field(default_factory=list)
     kb: bool = False
+    tech: str | None = None
 
 
 @dataclass(frozen=True)
@@ -319,7 +320,7 @@ class LiveGuide:
         if reply.chg:
             upd = GuidanceUpdate(
                 say=reply.say, next=reply.next, cue=reply.cue, alt=list(reply.alt),
-                call_type=reply.type, facts=list(reply.facts),
+                call_type=reply.type, facts=list(reply.facts), tech=reply.tech,
                 kb=bool(reply.next and reply.next.src.startswith("kb:")),
             )
             self._safe(lambda: self._on_update(upd))

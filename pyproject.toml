@@ -4,15 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oncall-copilot"
-version = "0.1.0"
+version = "1.0.0"
 description = "Live on-call call guidance side panel (local audio, Claude via CLI subscription)"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "PyAudioWPatch",
-  "onnxruntime<1.21",  # >=1.22 fails to load on this Windows 10 box (DLL init error)
   "numpy",
-  "sherpa-onnx>=2.0.3,<2.1",  # bundles its own onnxruntime.dll; only 2.0.3 is verified on this box
   "soxr",
   "pywebview",
   "rank-bm25",
@@ -20,6 +18,7 @@ dependencies = [
   "pydantic>=2",
   "pyyaml",
   "keyboard",
+  "websockets>=14",  # ElevenLabs Scribe Realtime socket
 ]
 
 [project.optional-dependencies]
@@ -32,7 +31,7 @@ oncall-copilot = "oncall_copilot.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-oncall_copilot = ["audio/silero_vad.onnx", "audio/SILERO_VAD_LICENSE", "ui/web/*"]
+oncall_copilot = ["ui/web/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

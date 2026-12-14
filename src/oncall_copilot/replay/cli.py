@@ -21,17 +21,16 @@ from oncall_copilot.brain.claude_cli import ClaudeCli, LiveSession
 from oncall_copilot.brain.deep import DeepAnalyzer
 from oncall_copilot.brain.gates import gate_from_settings
 from oncall_copilot.brain.live import GuidanceStatus, GuidanceUpdate, LiveGuide
-from oncall_copilot.brain.prompts import build_live_system, build_report_system
+from oncall_copilot.brain.prompts import build_deep_system, build_live_system, build_report_system
 from oncall_copilot.brain.report import ReportGenerator, render_markdown
 from oncall_copilot.brain.schemas import DeepReply
 from oncall_copilot.brain.usage import UsageLog, format_report, summarize
 from oncall_copilot.audio.capture import WavFileSource
 from oncall_copilot.audio.pipeline import LivePipeline
-from oncall_copilot.audio.vad import SileroDetector
 from oncall_copilot.config import Settings, StageCfg, resource_root
 from oncall_copilot.kb.local_bm25 import LocalBM25Source
 from oncall_copilot.session.models import CallSession, Segment
-from oncall_copilot.stt import ensure_speech_model, make_engine
+from oncall_copilot.stt import make_engine
 from oncall_copilot.stt.base import SpeechEngine
 
 TICK_S = 0.25            # virtual-clock step between tick() calls
@@ -76,17 +75,15 @@ def load_call_dir(path: Path) -> tuple[list[Segment], str]:
 
 def transcribe_wavs(client: Path, engineer: Path, s: Settings,
                     engine: SpeechEngine | None = None) -> list[Segment]:
-    """Run a WAV pair through the real VAD + streaming speech pipeline."""
+    """Run a WAV pair through the real streaming speech pipeline."""
     if engine is None:
-        ensure_speech_model(s)  # first run: download the model, as the app does
         engine = make_engine(s)
     segs: list[Segment] = []
     pipe = LivePipeline(
         [WavFileSource(client, "client"), WavFileSource(engineer, "engineer")],
         engine,
         on_partial=lambda *_: None, on_segment=segs.append,
-        on_speaking=lambda *_: None, on_notice=lambda _m: None,
-        detector_factory=lambda: SileroDetector(s.vad.threshold))
+        on_speaking=lambda *_: None, on_notice=lambda _m: None)
     pipe.start()
     pipe.wait_until_done()
     pipe.stop()
@@ -116,7 +113,7 @@ class _Replayer:
         self.state_lock = threading.RLock()
         self.cs = CallSession(call_id="replay", started_at=datetime.now())
         self.deep = DeepAnalyzer(
-            cli, s, (root / "prompts" / "deep_troubleshoot.md").read_text(encoding="utf-8").strip(),
+            cli, s, build_deep_system(root),
             self._on_deep_done)
         self.kb = LocalBM25Source(root / "knowledge")
         live_system = build_live_system(root)
@@ -133,6 +130,8 @@ class _Replayer:
 
     def _on_update(self, u: GuidanceUpdate) -> None:
         line = f"SAY: {u.say or '-'} / NEXT: {u.next.text if u.next else '-'}"
+        if u.tech:
+            line += f" / TECH: {u.tech}"
         if u.cue:
             line += f" (cue: {u.cue})"
         self.timeline.append(f"[{_mmss(self.clock)}] {line}")

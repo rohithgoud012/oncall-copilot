@@ -18,7 +18,6 @@ def _copy_with(tmp_path, mutate):
 
 def test_defaults_match_spec(tmp_path):
     s = load_settings(PROJECT_ROOT)
-    assert s.vad.threshold == 0.5
     assert s.gates.min_words == 4 and s.gates.min_gap_s == 6 and s.gates.quiet_s == 1.0
     assert s.gates.rotation_turns == 25 and s.gates.deep_cooldown_s == 60
     st = s.claude.stages
@@ -31,7 +30,6 @@ def test_defaults_match_spec(tmp_path):
     assert s.timers.idle_auth_check_s == 600 and s.timers.offline_recheck_s == 30
     assert s.timers.end_call_suggest_s == 45
     assert s.audio.keep_audio is False
-    assert s.stt.backend == "sherpa_streaming"
     assert s.paths.data_dir.name == "OnCallCopilot"
 
 
@@ -57,7 +55,7 @@ def test_full_model_id_accepted(tmp_path):
 
 
 def test_unknown_key_rejected(tmp_path):
-    _copy_with(tmp_path, lambda d: d["vad"].update(bogus=1))
+    _copy_with(tmp_path, lambda d: d["stt"].update(bogus=1))
     with pytest.raises(ValidationError):
         load_settings(tmp_path)
 
@@ -84,21 +82,20 @@ def test_gate_and_hotkey_defaults_match_spec():
 
 def test_defaults_for_streaming_and_manual_answer():
     s = load_settings(PROJECT_ROOT)
-    assert s.stt.backend == "sherpa_streaming" and s.stt.model.startswith("sherpa-onnx-")
-    assert s.stt.endpoint_silence_s == 1.0 and s.stt.max_line_s == 20.0 and s.stt.num_threads == 2
+    assert s.stt.endpoint_silence_s == 1.0 and s.stt.max_line_s == 20.0
+    assert s.stt.scribe_model == "scribe_v2_realtime" and s.stt.language == "en"
     assert s.gates.auto_answer is False
     assert s.ui.width == 900
 
 
-@pytest.mark.parametrize("section,key", [("stt", "device"), ("stt", "fallback_device"),
-                                         ("vad", "silence_ms"), ("vad", "max_utterance_ms")])
-def test_old_whisper_keys_rejected(tmp_path, section, key):
-    _copy_with(tmp_path, lambda d: d[section].__setitem__(key, "CPU"))
+@pytest.mark.parametrize("key", ["backend", "model", "num_threads", "device"])
+def test_old_local_speech_keys_rejected(tmp_path, key):
+    _copy_with(tmp_path, lambda d: d["stt"].__setitem__(key, "x"))
     with pytest.raises(ValidationError):
         load_settings(tmp_path)
 
 
-def test_openvino_backend_rejected(tmp_path):
-    _copy_with(tmp_path, lambda d: d["stt"].__setitem__("backend", "openvino"))
+def test_old_vad_section_rejected(tmp_path):
+    _copy_with(tmp_path, lambda d: d.__setitem__("vad", {"threshold": 0.5}))
     with pytest.raises(ValidationError):
         load_settings(tmp_path)

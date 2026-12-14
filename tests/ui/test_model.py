@@ -6,7 +6,7 @@ from oncall_copilot.brain.activity import ClaudeActivity
 from oncall_copilot.brain.claude_cli import Usage
 from oncall_copilot.ui.model import PanelModel
 
-KEYS = {"mode", "status", "timer_s", "say", "next", "cue", "drawer_open", "drawer",
+KEYS = {"mode", "status", "timer_s", "say", "tech", "next", "cue", "drawer_open", "drawer",
         "transcript_only", "post", "changed", "transcript", "partials", "speaking", "claude",
         "saw", "deeper_hint", "lag_s", "guidance"}
 
@@ -391,3 +391,13 @@ def test_guidance_key_on_off_paused():
     assert m.to_view()["guidance"] == "on"
     m.set_transcript_only(True)  # no guide at all: transcript-only call
     assert m.to_view()["guidance"] == "off"
+
+
+def test_tech_line_shows_and_clears_with_the_call():
+    m = live_model()
+    m.apply_guidance(GuidanceUpdate(say="Is the light on?", next=None, cue=None,
+                                    tech="L1: show interfaces brief"))
+    v = m.to_view()
+    assert v["tech"] == "L1: show interfaces brief" and "tech" in v["changed"]
+    m.apply_guidance(upd(say="Next?"))
+    assert m.to_view()["tech"] == "L1: show interfaces brief"

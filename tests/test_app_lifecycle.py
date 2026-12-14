@@ -7,7 +7,7 @@ from oncall_copilot.audio.capture import WavFileSource
 from oncall_copilot.brain.health import HealthStatus, Level
 from oncall_copilot.config import load_settings
 from oncall_copilot.session.store import CallStore
-from tests.fakes.audio import EnergyDetector, write_wav
+from tests.fakes.audio import write_wav
 from tests.fakes.fake_speech import ScriptedEngine
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
@@ -27,7 +27,6 @@ def make_app(tmp_path, keep_audio, engine_factory=None, health=None):
         sources_factory=lambda _s: [WavFileSource(client, "client"),
                                     WavFileSource(eng, "engineer")],
         engine_factory=engine_factory or (lambda _s: engine),
-        detector_factory=EnergyDetector,
         health_fn=health or (lambda: HealthStatus(Level.GREEN, "Connected")),
     )
 
@@ -84,7 +83,7 @@ def test_engine_load_failure_shows_speech_unavailable(tmp_path):
     app.start_call("")
     v = app.model.to_view()
     assert v["mode"] == "live"
-    assert v["cue"] == "Speech model unavailable — Check the internet connection and restart"
+    assert v["cue"] == "Speech unavailable — Set ELEVENLABS_API_KEY and restart"
     app.end_call()
     assert app.model.to_view()["mode"] == "post_call"
 
@@ -146,7 +145,7 @@ def test_second_wav_failure_closes_first_source(tmp_path, monkeypatch):
     app.end_call()
 
 
-def test_end_call_during_model_load_does_not_hang(tmp_path):
+def test_end_call_during_engine_start_does_not_hang(tmp_path):
     import threading
     gate = threading.Event()
     engine = ScriptedEngine({0.3: "a", 0.6: "b"})
@@ -159,11 +158,10 @@ def test_end_call_during_model_load_does_not_hang(tmp_path):
     t = threading.Thread(target=app.start_call, args=("",))
     t.start()
     for _ in range(100):
-        if app.model.to_view()["cue"] == "Loading speech model...":
+        if app.model.to_view()["mode"] == "live":
             break
         threading.Event().wait(0.05)
-    assert app.model.to_view()["cue"] == "Loading speech model..."
-    app.end_call()  # must not block on the load
+    app.end_call()  # must not block on the engine start
     assert app.model.to_view()["mode"] == "post_call"
     gate.set()
     t.join(5)

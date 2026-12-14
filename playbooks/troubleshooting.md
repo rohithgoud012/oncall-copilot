@@ -1,8 +1,8 @@
-# Troubleshooting
-- Establish scope first: who is affected, which system, since when, what changed.
-- Get the exact error text or symptom, and whether it is reproducible.
-- Check cheap, safe, reversible steps before invasive ones.
-- Change one thing at a time and confirm the result after each step.
+# Troubleshooting (property outage or slow/no internet)
+- Scope first: whole property, one floor/IDF, one room, or one device? Since when? Anything changed (power, move, new gear)?
+- Then follow the triage order in the NOC stack notes, L1 to L7, one check at a time.
+- Typical splits: all rooms down -> gateway/WAN/uplink; one IDF or floor -> uplink, trunk or switch power; one room -> port, cable, AP or PoE; portal not showing -> L7 redirect/DHCP.
+- Give the caller one physical action at a time with what to look for, and wait for the result.
+- Read-only checks first; ask the contact's OK before reboot, port bounce or config change.
 - Record every step done so nothing is repeated.
-- Ask for permission before restarting, changing or deleting anything.
-- If two obvious steps fail, flag that deeper diagnosis is needed.
+- Two obvious steps failed: flag needs_deeper.

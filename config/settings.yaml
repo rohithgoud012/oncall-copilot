@@ -3,14 +3,13 @@ audio:
   mic_device: null        # null = Windows default recording device
   sample_rate: 16000
   keep_audio: false
-vad:
-  threshold: 0.5
 stt:
-  backend: sherpa_streaming
-  model: sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25
+  # ElevenLabs Scribe Realtime. Put ELEVENLABS_API_KEY in the environment; call audio is sent to ElevenLabs.
   endpoint_silence_s: 1.0
   max_line_s: 20.0
-  num_threads: 2
+  # scribe_model: scribe_v2_realtime
+  # keywords: ["Example Hotel", "wifi"]   # names/codes the model should favour
+  # language: en                           # "" = auto-detect
 claude:
   cli: ["claude"]
   stages:

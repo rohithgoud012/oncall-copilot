@@ -15,7 +15,6 @@ import numpy as np
 
 from oncall_copilot.audio.capture import _T0, AudioFrame, AudioSource, WasapiCapture
 from oncall_copilot.audio.pipeline import DEVICE_NOTICE, LivePipeline
-from oncall_copilot.audio.vad import SileroDetector
 from oncall_copilot.brain.activity import ClaudeActivity
 from oncall_copilot.brain.claude_cli import CallResult, ClaudeCli, LiveSession
 from oncall_copilot.brain.deep import DeepAnalyzer
@@ -23,7 +22,7 @@ from oncall_copilot.brain.gates import gate_from_settings
 from oncall_copilot.brain.health import (HealthMonitor, HealthStatus, Level, check_auth_only,
                                          check_startup)
 from oncall_copilot.brain.live import GuidanceStatus, GuidanceUpdate, LiveGuide
-from oncall_copilot.brain.prompts import build_live_system, build_report_system
+from oncall_copilot.brain.prompts import build_deep_system, build_live_system, build_report_system
 from oncall_copilot.brain.report import ReportGenerator, generate_and_save, save_empty_call_report
 from oncall_copilot.brain.schemas import DeepReply
 from oncall_copilot.brain.usage import UsageLog
@@ -33,17 +32,14 @@ from oncall_copilot.kb.local_bm25 import LocalBM25Source
 from oncall_copilot.ui import clipboard
 from oncall_copilot.session.models import CallSession, Segment, Speaker
 from oncall_copilot.session.store import CallStore
-from oncall_copilot.stt import ensure_speech_model, make_engine, model_dir
-from oncall_copilot.stt.acquire import is_ready
+from oncall_copilot.stt import make_engine
 from oncall_copilot.stt.base import SpeechEngine
 from oncall_copilot.ui.model import PanelModel
 
 _log = logging.getLogger(__name__)
-SPEECH_UNAVAILABLE = "Speech model unavailable"
-SPEECH_FIX = "Check the internet connection and restart"
+SPEECH_UNAVAILABLE = "Speech unavailable"
+SPEECH_FIX = "Set ELEVENLABS_API_KEY and restart"
 SPEECH_UNAVAILABLE_CUE = f"{SPEECH_UNAVAILABLE} — {SPEECH_FIX}"  # the red line carries its fix
-LOADING_SPEECH = "Loading speech model..."
-PREPARING_SPEECH = "Preparing speech model…"
 AUDIO_UNAVAILABLE = "Audio unavailable"
 HOTKEY = "ctrl+shift+space"
 TICK_S = 0.25
@@ -145,12 +141,10 @@ class App:
         health_fn: Callable[[], HealthStatus] | None = None,
         sources_factory: Callable[[Settings], list[AudioSource]] | None = None,
         engine_factory: Callable[[Settings], SpeechEngine] = make_engine,
-        detector_factory: Callable[[], object] | None = None,
         root: Path | None = None,
         kb: KnowledgeSource | None = None,
         live_session_factory: Callable[[], LiveSession] | None = None,
         auth_check: Callable[[], HealthStatus] | None = None,
-        model_fetch: Callable[[str, Path], Path] | None = None,
     ):
         self.settings = settings
         self.model = model or PanelModel()
@@ -160,9 +154,6 @@ class App:
         self._monitor: HealthMonitor | None = None
         self._sources_factory = sources_factory
         self._engine_factory = engine_factory
-        self._detector_factory = detector_factory or (
-            lambda: SileroDetector(settings.vad.threshold))
-        self._model_fetch = model_fetch  # None: never fetch (tests, replay)
         self._engine: SpeechEngine | None = None
         self._stt_lock = threading.Lock()
         self._call_lock = threading.Lock()
@@ -211,7 +202,7 @@ class App:
         return check_startup(self._get_cli(), self.settings)
 
     def startup(self) -> threading.Thread:
-        """Run the health check and preload the speech model on background threads."""
+        """Run the health check and preload the speech engine on background threads."""
         if self._root is not None:
             self._get_kb()  # start indexing the knowledge folder now, off the call path
 
@@ -240,8 +231,7 @@ class App:
 
         t = threading.Thread(target=health, name="startup-health", daemon=True)
         t.start()
-        # Preload after the health check: the native model load can hold the GIL
-        # long enough to starve the check's subprocess into a timeout.
+        # Preload after the health check so the two never compete at startup.
         threading.Thread(target=lambda: (t.join(), self._get_engine()),
                          name="stt-preload", daemon=True).start()
         return t
@@ -253,30 +243,13 @@ class App:
                 self.model.set_cue(None)
             self._fix_cue = None
 
-    def _prepare_model(self) -> None:
-        """First run: fetch the speech model into data_dir/models if it is missing."""
-        if self._model_fetch is None or is_ready(model_dir(self.settings)):
-            return
-        if self._fix_cue is None:  # never hide the red "fix this" line
-            self.model.set_cue(PREPARING_SPEECH)
-        try:
-            ensure_speech_model(self.settings, self._model_fetch)
-        except Exception:
-            _log.exception("speech model download failed")
-            if self._fix_cue is None:
-                self.model.set_cue(SPEECH_UNAVAILABLE_CUE)
-            return
-        if self.model.to_view()["cue"] == PREPARING_SPEECH:
-            self.model.set_cue(None)
-
     def _get_engine(self) -> SpeechEngine | None:
         with self._stt_lock:
             if self._engine is None:
-                self._prepare_model()
                 try:
                     self._engine = self._engine_factory(self.settings)
                 except Exception:
-                    _log.exception("speech model failed to load")
+                    _log.exception("speech engine failed to start")
             return self._engine
 
     # -- call lifecycle --------------------------------------------------------
@@ -290,19 +263,14 @@ class App:
             cs = self.store.new_call(ticket_context)
             self._cs = cs
             self.model.start_call()
-        # The model load can take a long time: do it outside the lock so End call works.
-        if self._engine is None:
-            self.model.set_cue(LOADING_SPEECH)
         engine = self._get_engine()
         with self._call_lock:
             if self._cs is not cs:
-                return  # call ended while the model loaded
+                return  # call ended while the engine started
             if engine is None:
                 self.model.set_cue(SPEECH_UNAVAILABLE_CUE)
                 self.model.set_guidance_off(True)  # no guide will start: Answer can't work
                 return
-            if self.model.to_view()["cue"] == LOADING_SPEECH:
-                self.model.set_cue(None)
             sources: list[AudioSource] = []
             try:
                 sources = self._make_sources(cs)
@@ -316,7 +284,6 @@ class App:
                     on_notice=self.model.set_notice,
                     on_lag=self.model.set_lag,
                     lag_now=lambda: time.monotonic() - _T0,
-                    detector_factory=self._detector_factory,
                 )
                 self._start_guidance(cs, ticket_context)  # before capture: no opening words lost
                 pipeline.start()
@@ -595,8 +562,7 @@ class App:
                 on_result=self._on_live_result,
                 auth_check=self._auth, state_lock=self._state_lock,
                 on_activity=lambda a: self._on_activity(gen, a))
-            deep_system = (self._root / "prompts" / "deep_troubleshoot.md").read_text(
-                encoding="utf-8").strip()
+            deep_system = build_deep_system(self._root)
             self._deep = DeepAnalyzer(self._get_cli(), self.settings, deep_system,
                                       lambda r: self._on_deep_done(gen, r),
                                       on_activity=lambda a: self._on_activity(gen, a))

@@ -2,7 +2,7 @@
 
 Loads System32's MSVC runtime BEFORE anything else (see oncall_copilot._vcruntime):
 an older msvcp140.dll (Anaconda, or one collected into the bundle) would otherwise
-win the DLL search and crash onnxruntime / sherpa-onnx.
+win the DLL search and crash native libraries (soxr).
 """
 import sys
 

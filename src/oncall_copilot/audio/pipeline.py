@@ -1,8 +1,8 @@
 """Two audio sources -> speaker-labelled streaming transcript.
 
 Per source, a reader thread only pulls frames off the device into a queue, and a decode
-thread feeds them to its own recogniser stream: partial words go out as they arrive, each
-finished line becomes a segment (junk and engineer-echo filtered). The recogniser can
+thread feeds them to its own speech stream: partial words go out as they arrive, each
+finished line becomes a segment (junk and engineer-echo filtered). The speech engine can
 stall for hundreds of ms per chunk; the sound card holds only ~60 ms, so reading must
 never wait on decoding.
 """
@@ -17,7 +17,6 @@ from typing import Callable
 
 from oncall_copilot.audio.capture import TARGET_RATE, AudioSource
 from oncall_copilot.audio.echo import is_echo
-from oncall_copilot.audio.vad import VoiceDetector
 from oncall_copilot.session.models import Segment, Speaker
 from oncall_copilot.stt.base import SpeechEngine, SpeechEvent, SpeechStream
 from oncall_copilot.stt.junk import clean_final
@@ -42,12 +41,10 @@ class _Failed:
 class _Channel:
     """Per-source streaming state, touched only by that source's decode thread."""
 
-    def __init__(self, stream: SpeechStream, detector: VoiceDetector):
+    def __init__(self, stream: SpeechStream):
         self.stream = stream
-        self.detector = detector
         self.speaker: Speaker | None = None
         self.speaking = False
-        self.voice_seen = False
         self.shown = False  # a non-empty partial is on screen
         self.pending = ""  # latest partial text not yet delivered
         self.last_sent = ""
@@ -55,7 +52,7 @@ class _Channel:
 
 
 class LivePipeline:
-    """Per audio source a reader thread and a decode thread with its own recogniser stream.
+    """Per audio source a reader thread and a decode thread with its own speech stream.
 
     Partial words go out as they arrive (throttled); each finished line passes the
     junk guard and, for the engineer, the echo check against the client's recent
@@ -73,13 +70,9 @@ class LivePipeline:
         on_notice: Callable[[str], None],
         on_lag: Callable[[float], None] = lambda s: None,
         lag_now: Callable[[], float] | None = None,
-        detector_factory: Callable[[], VoiceDetector] | None = None,
         retry_delay_s: float = 1.0,
         clock: Callable[[], float] = time.monotonic,
     ):
-        if detector_factory is None:
-            from oncall_copilot.audio.vad import SileroDetector
-            detector_factory = SileroDetector
         self._sources = sources
         self._engine = engine
         self._on_partial = on_partial
@@ -88,7 +81,6 @@ class LivePipeline:
         self._on_notice = on_notice
         self._on_lag = on_lag
         self._lag_now = lag_now
-        self._detector_factory = detector_factory
         self._retry_delay = retry_delay_s
         self._clock = clock
         self._stop = threading.Event()
@@ -178,8 +170,9 @@ class LivePipeline:
     # -- decode thread -----------------------------------------------------
     def _decode(self, idx: int, q: queue.Queue, gone: threading.Event) -> None:
         in_outage = False  # notify once per outage, again only after a recovery
+        ch: _Channel | None = None
         try:
-            ch = _Channel(self._engine.new_stream(), self._detector_factory())
+            ch = _Channel(self._engine.new_stream())
             while not self._stop.is_set():
                 try:
                     item = q.get(timeout=_POLL_S)
@@ -197,8 +190,6 @@ class LivePipeline:
                 try:
                     ch.speaker = frame.speaker
                     end = frame.t + len(frame.pcm) / TARGET_RATE
-                    if ch.detector.is_speech(frame.pcm):
-                        ch.voice_seen = True
                     self._handle(ch, ch.stream.accept(frame.pcm, frame.t))
                 except Exception:  # a bad frame must not end the channel for the call
                     if not in_outage:
@@ -212,6 +203,8 @@ class LivePipeline:
             _log.exception("live channel %d crashed", idx)
         finally:
             gone.set()
+            if ch is not None:  # a stream holds a socket
+                self._safe(getattr(ch.stream, "close", lambda: None))
             with self._lock:
                 self._lag.pop(idx, None)
 
@@ -272,7 +265,7 @@ class LivePipeline:
         if speaker is None:
             return
         self._deliver_pending(ch, force=True)
-        text, reason = clean_final(ev.text, ch.voice_seen)
+        text, reason = clean_final(ev.text)
         if text is None:
             _log.info("dropped junk (%s): %r", reason, ev.text)
         else:
@@ -287,7 +280,6 @@ class LivePipeline:
 
     def _end_line(self, ch: _Channel) -> None:
         speaker = ch.speaker
-        ch.voice_seen = False
         ch.pending = ch.last_sent = ""
         if speaker is None:
             return

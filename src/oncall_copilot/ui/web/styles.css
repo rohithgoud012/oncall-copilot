@@ -89,6 +89,8 @@ main { flex: 1; padding: 18px 16px; overflow: hidden; }
 #say:empty::before { content: "Listening..."; color: var(--muted); font-size: 15px; }
 .overlay { position: absolute; right: 8px; top: 8px; }
 #next-block { font-size: 13px; color: #cfd6dd; }
+#tech-block { font-size: 13px; color: #cfd6dd; margin-top: 6px; }
+#tech { margin-left: 8px; font-family: Consolas, monospace; }
 #cue { color: var(--amber); font-size: 13px; }
 .saw { font-size: 11px; color: var(--muted); border: 1px dashed #333; border-radius: 4px; padding: 6px; white-space: pre-line; }
 #saw-meta { margin-top: 4px; }

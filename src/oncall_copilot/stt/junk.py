@@ -1,6 +1,6 @@
 """Junk guard for finished speech-to-text lines.
 
-Drops lines that carry no speech (silence, lone fillers, empty text) and
+Drops lines that carry no speech (lone fillers, empty text) and
 collapses runaway repeats such as a recogniser looping one phrase many times.
 """
 
@@ -50,13 +50,11 @@ def collapse_repeats(text: str, min_run: int = 3) -> str:
     return " ".join(tokens).rstrip(",")
 
 
-def clean_final(text: str, had_voice: bool) -> tuple[str | None, str]:
+def clean_final(text: str) -> tuple[str | None, str]:
     """Return ``(cleaned, "")`` to keep a line, or ``(None, reason)`` to drop it.
 
-    Reasons: ``"no_voice"``, ``"empty"``, ``"filler"``.
+    Reasons: ``"empty"``, ``"filler"``.
     """
-    if not had_voice:
-        return None, "no_voice"
     if not _HAS_WORD.search(text):
         return None, "empty"
     tokens = text.split()

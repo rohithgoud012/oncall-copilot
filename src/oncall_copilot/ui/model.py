@@ -61,6 +61,7 @@ class PanelModel:
 
     def _reset_guidance(self) -> None:
         self._say = ""
+        self._tech = ""
         self._next = {"kind": "", "text": "", "kb": False}
         self._guidance_cue: str | None = None
         self._status_cue: str | None = None
@@ -236,6 +237,9 @@ class PanelModel:
             if u.say is not None and u.say != self._say:
                 self._say = u.say
                 changed.append("say")
+            if u.tech is not None and u.tech != self._tech:
+                self._tech = u.tech
+                changed.append("tech")
             if u.next is not None:
                 nxt = {"kind": u.next.kind, "text": u.next.text, "kb": bool(u.kb)}
                 if nxt != self._next:
@@ -311,6 +315,7 @@ class PanelModel:
                 "status": status,
                 "timer_s": timer,
                 "say": self._say,
+                "tech": self._tech,
                 "next": dict(self._next),
                 "cue": self._status_cue or notice or self._cue or self._guidance_cue,
                 "changed": list(self._changed_fields),

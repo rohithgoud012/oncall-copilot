@@ -13,16 +13,6 @@ from tests.fakes.fake_speech import ScriptedEngine, ScriptedStream, tone_wav
 RATE = 16000
 
 
-class EnergyDetector:
-    def is_speech(self, pcm):
-        return bool(np.abs(pcm).max() > 0.01)
-
-
-class NeverVoice:
-    def is_speech(self, pcm):
-        return False
-
-
 class Collector:
     def __init__(self):
         self.lock = threading.Lock()
@@ -53,10 +43,10 @@ class Collector:
             self.lags.append(s)
 
 
-def make(sources, engine, c, detector=EnergyDetector, **kw):
+def make(sources, engine, c, **kw):
     return LivePipeline(sources, engine, on_partial=c.on_partial, on_segment=c.on_segment,
                         on_speaking=c.on_speaking, on_notice=c.on_notice,
-                        detector_factory=detector, retry_delay_s=0.0, **kw)
+                        retry_delay_s=0.0, **kw)
 
 
 def run(sources, engine, c, **kw):
@@ -113,15 +103,6 @@ def test_junk_final_never_emitted_and_logged(tmp_path, caplog):
     assert c.segments == []
     assert "dropped junk (filler)" in caplog.text
     assert c.partials[-1] == ("client", "") and c.speaking[-1] == ("client", False)
-
-
-def test_final_without_voice_is_dropped(tmp_path, caplog):
-    c = Collector()
-    src = wav(tmp_path, "c.wav", "client", [(0.3, 1.0), (0, 1.0)])
-    with caplog.at_level(logging.INFO):
-        run([src], ScriptedEngine({0.3: "real words here"}), c, detector=NeverVoice)
-    assert c.segments == []
-    assert "dropped junk (no_voice)" in caplog.text
 
 
 class Gated:

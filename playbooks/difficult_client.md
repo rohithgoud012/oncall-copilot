@@ -1,7 +1,6 @@
-# Difficult client
+# Difficult caller
 - Acknowledge the frustration first, in one sentence, before problem solving.
-- Do not interrupt, argue or get defensive; stay calm and slow.
+- Stay calm and slow; do not interrupt, argue or get defensive.
 - Apologise for the experience, not for things that were not your fault.
-- Move from emotion to a concrete next step the client can see.
-- Offer a clear, small commitment you can keep, with a time.
-- If the call turns abusive, politely state you will end it and follow policy.
+- Move quickly from emotion to one concrete thing happening right now that the caller can see.
+- If the call turns abusive, politely say you will end it and follow policy.

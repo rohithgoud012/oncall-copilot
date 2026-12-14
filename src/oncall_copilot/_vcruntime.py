@@ -1,4 +1,4 @@
-"""Load the system MSVC runtime before onnxruntime/soxr/sherpa-onnx.
+"""Load the system MSVC runtime before soxr and other native packages.
 
 Anaconda-based Pythons ship an old msvcp140.dll next to python.exe that wins the
 DLL search; native packages built with a newer MSVC then crash (access violation

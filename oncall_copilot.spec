@@ -1,12 +1,12 @@
 # PyInstaller one-folder build: `pyinstaller oncall_copilot.spec`
-# -> dist/oncall-copilot/oncall-copilot.exe. Models are NOT bundled (fetched on first run).
+# -> dist/oncall-copilot/oncall-copilot.exe.
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 root = Path(SPECPATH)
 datas, binaries, hiddenimports = [], [], []
-for pkg in ("sherpa_onnx", "webview", "onnxruntime", "soxr", "pyaudiowpatch"):
+for pkg in ("webview", "soxr", "pyaudiowpatch", "websockets"):
     try:
         d, b, h = collect_all(pkg)
     except Exception:
@@ -14,7 +14,7 @@ for pkg in ("sherpa_onnx", "webview", "onnxruntime", "soxr", "pyaudiowpatch"):
     datas += d
     binaries += b
     hiddenimports += h
-datas += collect_data_files("oncall_copilot")  # silero_vad.onnx, LICENSE, ui/web
+datas += collect_data_files("oncall_copilot")  # ui/web
 datas += [(str(root / name), name) for name in
           ("config", "prompts", "playbooks", "samples", "knowledge")
           if (root / name).is_dir()]
@@ -25,7 +25,7 @@ a = Analysis([str(root / "packaging" / "entry.py")], pathex=[str(root / "src")],
              excludes=["torch", "tensorboard", "matplotlib", "tkinter"])
 
 # The system MSVC runtime must come from System32 (entry.py preloads it); a stale
-# copy bundled next to the exe would shadow it and crash onnxruntime / sherpa-onnx.
+# copy bundled next to the exe would shadow it and crash native libraries (soxr).
 _VC = {"msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
 a.binaries = [b for b in a.binaries if Path(b[0]).name.lower() not in _VC]
 

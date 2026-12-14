@@ -14,14 +14,11 @@ def test_two_repeats_are_kept():
     assert collapse_repeats("very very good") == "very very good"
 
 def test_buzzwords_pass_untouched():
-    assert clean_final("ExampleProduct shows ERR_SYNC_TIMEOUT", True) == ("ExampleProduct shows ERR_SYNC_TIMEOUT", "")
+    assert clean_final("ExampleProduct shows ERR_SYNC_TIMEOUT") == ("ExampleProduct shows ERR_SYNC_TIMEOUT", "")
 
 @pytest.mark.parametrize("text,reason", [("", "empty"), (" ... ", "empty"), ("Um.", "filler"), ("hmm", "filler")])
 def test_drops(text, reason):
-    assert clean_final(text, True) == (None, reason)
-
-def test_no_voice_drops_even_real_words():
-    assert clean_final("Thank you very much, see you again soon!", False) == (None, "no_voice")
+    assert clean_final(text) == (None, reason)
 
 def test_okay_is_not_a_filler():
-    assert clean_final("Okay.", True) == ("Okay.", "")
+    assert clean_final("Okay.") == ("Okay.", "")

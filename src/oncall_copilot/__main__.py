@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-# Must run before soxr/onnxruntime/sherpa-onnx load an older msvcp140.dll.
+# Must run before soxr load an older msvcp140.dll.
 from oncall_copilot._vcruntime import preload_system_vc_runtime
 
 preload_system_vc_runtime()
@@ -51,10 +51,8 @@ def cmd_run(root: Path) -> int:
     data_dir = Path(s.paths.data_dir)
     _setup_logging(data_dir)
     os.chdir(data_dir)
-    from oncall_copilot.stt.acquire import acquire_sherpa_model
 
-    app = App(s, cli=_make_cli(s), root=root,
-              model_fetch=acquire_sherpa_model)
+    app = App(s, cli=_make_cli(s), root=root)
     api = PanelApi(app.start_call, app.end_call, app.model.toggle_drawer,
                    app.answer_now, app.think_deeper, app.mark_asked, app.copy,
                    app.open_call_folder, app.generate_report, app.dismiss_post_call)

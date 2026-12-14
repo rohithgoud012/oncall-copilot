@@ -19,9 +19,9 @@ def test_limits_clamped():
     r = parse_live_reply(json.dumps({
         "chg": 1, "say": "x" * 500, "alt": ["a" * 200] * 5, "facts": ["f" * 100] * 9,
         "cue": "c" * 100, "next": {"kind": "ask", "text": "t" * 300, "src": "general"}}))
-    assert len(r.say) <= 200 and len(r.alt) == 2 and len(r.alt[0]) <= 90
-    assert len(r.facts) == 5 and len(r.facts[0]) <= 60
-    assert len(r.cue) <= 60 and len(r.next.text) <= 90
+    assert len(r.say) <= 400 and len(r.alt) == 2 and len(r.alt[0]) <= 180
+    assert len(r.facts) == 5 and len(r.facts[0]) <= 120
+    assert len(r.cue) <= 200 and len(r.next.text) <= 180
 
 
 def test_braces_inside_strings_and_trailing_text():
@@ -59,6 +59,15 @@ def test_chg_must_be_0_or_1():
 
 
 def test_deep_clamps():
-    h = {"text": "t" * 300, "likelihood": "high", "evidence": "e" * 300, "src": "general"}
+    h = {"text": "t" * 600, "likelihood": "high", "evidence": "e" * 600, "src": "general"}
     d = parse_model(json.dumps({"hypotheses": [h] * 5}), DeepReply)
-    assert len(d.hypotheses) == 3 and len(d.hypotheses[0].text) == 120 and len(d.hypotheses[0].evidence) == 120
+    assert len(d.hypotheses) == 3 and len(d.hypotheses[0].text) == 240 and len(d.hypotheses[0].evidence) == 240
+
+
+def test_tech_field_is_kept_clipped_and_not_stripped_of_commands():
+    from oncall_copilot.brain.schemas import parse_live_reply
+    r = parse_live_reply('{"chg":1,"say":"Is the light on?","tech":"L1: ICX show interfaces brief"}')
+    assert r.tech == "L1: ICX show interfaces brief"
+    long = parse_live_reply('{"chg":1,"tech":"' + "word " * 200 + '"}')
+    assert len(long.tech) <= 400
+    assert parse_live_reply('{"chg":0}').tech is None
