@@ -29,7 +29,7 @@ def resource_root() -> Path:
 
 def _default_data_dir() -> Path:
     base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    return Path(base) / "OnCallCopilot"
+    return Path.home() / "Downloads" / "oncall-transcribes"
 
 
 @dataclass(config=ConfigDict(extra="forbid"))
