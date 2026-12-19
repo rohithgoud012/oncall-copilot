@@ -6,7 +6,7 @@ Windows desktop side panel for real-time dual-channel call transcription (`clien
 
 1. **Clone the repository:**
    ```powershell
-   git clone [https://github.com/rohithgoud012/oncall-copilot.git](https://github.com/rohithgoud012/oncall-copilot.git)
+   git clone https://github.com/rohithgoud012/oncall-copilot.git
    cd oncall-copilot
    ```
 
